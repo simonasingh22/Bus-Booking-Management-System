@@ -1,5 +1,6 @@
-import { Bus, Shield, Heart, ExternalLink } from 'lucide-react';
+import { Bus, ExternalLink } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import api from '../../services/api';
 
 export default function Footer() {
   return (
@@ -66,23 +67,13 @@ export default function Footer() {
             </h4>
             <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.875rem' }}>
               <li>
-                <Link to="/search?sourceCity=Bengaluru&destinationCity=Hyderabad" style={{ color: 'var(--color-text-secondary)' }}>
-                  Bengaluru → Hyderabad
+                <Link to="/search" style={{ color: 'var(--color-text-secondary)' }}>
+                  Browse available trips
                 </Link>
               </li>
               <li>
-                <Link to="/search?sourceCity=Mumbai&destinationCity=Pune" style={{ color: 'var(--color-text-secondary)' }}>
-                  Mumbai → Pune Express
-                </Link>
-              </li>
-              <li>
-                <Link to="/search?sourceCity=Bengaluru&destinationCity=Chennai" style={{ color: 'var(--color-text-secondary)' }}>
-                  Bengaluru → Chennai
-                </Link>
-              </li>
-              <li>
-                <Link to="/search" style={{ color: 'var(--color-accent-light)' }}>
-                  Search All Routes →
+                <Link to="/register" style={{ color: 'var(--color-accent-light)' }}>
+                  Create a traveler account →
                 </Link>
               </li>
             </ul>
@@ -103,7 +94,7 @@ export default function Footer() {
             <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.875rem' }}>
               <li>
                 <a
-                  href="http://localhost:5000/api/docs"
+                  href={`${api.defaults.baseURL.replace(/\/+$/, '')}/docs`}
                   target="_blank"
                   rel="noreferrer"
                   style={{ color: 'var(--color-text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
@@ -113,7 +104,7 @@ export default function Footer() {
               </li>
               <li>
                 <a
-                  href="http://localhost:5000/api/health"
+                  href={`${api.defaults.baseURL.replace(/\/+$/, '')}/health`}
                   target="_blank"
                   rel="noreferrer"
                   style={{ color: 'var(--color-text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}

@@ -10,30 +10,41 @@ export function AuthProvider({ children }) {
 
   // Initialize from localStorage and verify session
   useEffect(() => {
+    const clearSession = () => {
+      localStorage.removeItem('bb_user');
+      setUser(null);
+      setToken(null);
+    };
+    window.addEventListener('bb:session-expired', clearSession);
+
     const initAuth = async () => {
       const stored = localStorage.getItem('bb_user');
+      let cachedToken = null;
       if (stored) {
         try {
           const parsed = JSON.parse(stored);
-          setUser(parsed.user || parsed);
-          setToken(parsed.token || null);
-
-          // Verify with server
-          const res = await api.get('/auth/me');
-          if (res.data?.success && res.data?.data?.user) {
-            setUser(res.data.data.user);
-          }
+          cachedToken = parsed.token || null;
         } catch {
-          // Token invalid or expired
-          localStorage.removeItem('bb_user');
-          setUser(null);
-          setToken(null);
+          clearSession();
         }
       }
-      setLoading(false);
+
+      try {
+        // The server also accepts its HttpOnly cookie when local storage is empty.
+        const res = await api.get('/auth/me');
+        if (res.data?.success && res.data?.data?.user) {
+          setUser(res.data.data.user);
+          setToken(cachedToken);
+        }
+      } catch {
+        clearSession();
+      } finally {
+        setLoading(false);
+      }
     };
 
     initAuth();
+    return () => window.removeEventListener('bb:session-expired', clearSession);
   }, []);
 
   const login = async (email, password) => {

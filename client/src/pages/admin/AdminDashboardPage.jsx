@@ -36,6 +36,8 @@ export default function AdminDashboardPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [tabLoading, setTabLoading] = useState(false);
+  const [tabError, setTabError] = useState('');
 
   // Initial Load: Dashboard Stats & Trips List
   useEffect(() => {
@@ -43,28 +45,37 @@ export default function AdminDashboardPage() {
       setLoading(true);
       setError('');
       try {
-        const [statsRes, tripsRes, busesRes] = await Promise.all([
+        const results = await Promise.allSettled([
           api.get('/reports/dashboard-stats'),
-          api.get('/trips'),
-          api.get('/buses'),
+          api.get('/trips', { params: { limit: 100 } }),
+          api.get('/buses', { params: { limit: 100 } }),
         ]);
+        const failures = [];
+        const [statsResult, tripsResult, busesResult] = results;
 
-        if (statsRes.data?.success) {
-          setStats(statsRes.data.data.stats);
-          setRecentBookings(statsRes.data.data.recentBookings || []);
+        if (statsResult.status === 'fulfilled' && statsResult.value.data?.success) {
+          setStats(statsResult.value.data.data.stats);
+          setRecentBookings(statsResult.value.data.data.recentBookings || []);
+        } else {
+          failures.push(statsResult.reason?.response?.data?.message || 'Dashboard metrics are unavailable.');
         }
 
-        if (tripsRes.data?.success) {
-          const trips = tripsRes.data.data.trips || [];
+        if (tripsResult.status === 'fulfilled' && tripsResult.value.data?.success) {
+          const trips = tripsResult.value.data.data.trips || [];
           setTripsList(trips);
           if (trips.length > 0) {
             setSelectedTripId(trips[0]._id);
           }
+        } else {
+          failures.push(tripsResult.reason?.response?.data?.message || 'Trip list is unavailable.');
         }
 
-        if (busesRes.data?.success) {
-          setBuses(busesRes.data.data.buses || []);
+        if (busesResult.status === 'fulfilled' && busesResult.value.data?.success) {
+          setBuses(busesResult.value.data.data.buses || []);
+        } else {
+          failures.push(busesResult.reason?.response?.data?.message || 'Fleet list is unavailable.');
         }
+        setError(failures.join(' '));
       } catch (err) {
         setError(err.response?.data?.message || 'Failed to load administrative dashboard.');
       } finally {
@@ -78,51 +89,90 @@ export default function AdminDashboardPage() {
   // Fetch Manifest when tab or selected trip changes
   useEffect(() => {
     if (activeTab === 'manifest' && selectedTripId) {
+      let active = true;
       const fetchManifest = async () => {
         try {
           const res = await api.get(`/reports/trip-manifest/${selectedTripId}`);
+          if (!active) return;
           if (res.data?.success) {
             setManifestData(res.data.data);
+          } else {
+            setManifestData(null);
+            setTabError(res.data?.message || 'Failed to load passenger manifest.');
           }
-        } catch {
+        } catch (err) {
+          if (!active) return;
           setManifestData(null);
+          setTabError(err.response?.data?.message || 'Failed to load passenger manifest.');
+        } finally {
+          if (active) setTabLoading(false);
         }
       };
+      setTabLoading(true);
+      setTabError('');
       fetchManifest();
+      return () => { active = false; };
+    } else if (activeTab === 'manifest') {
+      setManifestData(null);
+      setTabError('');
     }
   }, [activeTab, selectedTripId]);
 
   // Fetch Occupancy Reports when tab selected
   useEffect(() => {
     if (activeTab === 'occupancy') {
+      let active = true;
       const fetchOccupancy = async () => {
         try {
           const res = await api.get('/reports/occupancy-summary');
+          if (!active) return;
           if (res.data?.success) {
             setOccupancyReports(res.data.data.reports || []);
+          } else {
+            setOccupancyReports([]);
+            setTabError(res.data?.message || 'Failed to load occupancy report.');
           }
-        } catch {
-          // Ignore
+        } catch (err) {
+          if (!active) return;
+          setOccupancyReports([]);
+          setTabError(err.response?.data?.message || 'Failed to load occupancy report.');
+        } finally {
+          if (active) setTabLoading(false);
         }
       };
+      setTabLoading(true);
+      setTabError('');
       fetchOccupancy();
+      return () => { active = false; };
     }
   }, [activeTab]);
 
   // Fetch Audit Logs when tab selected
   useEffect(() => {
     if (activeTab === 'audit') {
+      let active = true;
       const fetchAudit = async () => {
         try {
-          const res = await api.get('/audit-logs');
+          const res = await api.get('/audit-logs', { params: { limit: 100 } });
+          if (!active) return;
           if (res.data?.success) {
             setAuditLogs(res.data.data.logs || []);
+          } else {
+            setAuditLogs([]);
+            setTabError(res.data?.message || 'Failed to load audit records.');
           }
-        } catch {
-          // Ignore
+        } catch (err) {
+          if (!active) return;
+          setAuditLogs([]);
+          setTabError(err.response?.data?.message || 'Failed to load audit records.');
+        } finally {
+          if (active) setTabLoading(false);
         }
       };
+      setTabLoading(true);
+      setTabError('');
       fetchAudit();
+      return () => { active = false; };
     }
   }, [activeTab]);
 
@@ -340,6 +390,12 @@ export default function AdminDashboardPage() {
           ))}
         </div>
 
+        {tabError && (
+          <div role="alert" style={{ color: '#f87171', margin: '0 0 1rem', padding: '0.75rem 1rem', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px' }}>
+            {tabError}
+          </div>
+        )}
+
         {/* ─── TAB 1: OVERVIEW & RECENT BOOKINGS ─── */}
         {activeTab === 'overview' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
@@ -471,7 +527,9 @@ export default function AdminDashboardPage() {
               </button>
             </div>
 
-            {manifestData ? (
+            {tabLoading ? (
+              <div role="status" style={{ textAlign: 'center', padding: '3rem 0', color: 'var(--color-text-muted)' }}>Loading passenger manifest…</div>
+            ) : manifestData ? (
               <div
                 id="printable-manifest"
                 style={{
@@ -651,7 +709,7 @@ export default function AdminDashboardPage() {
 
             {occupancyReports.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '2rem 0', color: 'var(--color-text-muted)' }}>
-                No occupancy records found.
+                {tabLoading ? 'Loading occupancy report…' : tabError ? 'Occupancy report could not be loaded.' : 'No occupancy records found.'}
               </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>
@@ -722,7 +780,7 @@ export default function AdminDashboardPage() {
 
             {auditLogs.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '2rem 0', color: 'var(--color-text-muted)' }}>
-                No audit entries recorded.
+                {tabLoading ? 'Loading audit records…' : tabError ? 'Audit records could not be loaded.' : 'No audit entries recorded.'}
               </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>

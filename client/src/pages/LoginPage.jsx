@@ -114,7 +114,8 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* Demo Credentials Pill Box (Assessment Evaluator Friendly) */}
+        {/* Seeded demo accounts are a local development convenience only. */}
+        {import.meta.env.DEV && (
         <div
           style={{
             background: 'var(--color-bg-primary)',
@@ -155,6 +156,7 @@ export default function LoginPage() {
             </button>
           </div>
         </div>
+        )}
 
         {error && (
           <div

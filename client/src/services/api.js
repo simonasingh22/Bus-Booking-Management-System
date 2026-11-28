@@ -31,10 +31,13 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      // Clear stored user on unauthorized
+    const endpoint = error.config?.url || '';
+    const isCredentialSubmission = /\/auth\/(login|register)$/.test(endpoint);
+    if (error.response?.status === 401 && !isCredentialSubmission) {
       localStorage.removeItem('bb_user');
-      // Don't redirect here – components handle navigation
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('bb:session-expired'));
+      }
     }
     return Promise.reject(error);
   }

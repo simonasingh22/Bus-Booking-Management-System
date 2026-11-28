@@ -6,6 +6,7 @@ import Footer from '../../components/layout/Footer';
 import SeatMap from '../../components/bus/SeatMap';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
+import { restoreAvailableSeats } from '../../utils/checkoutIntent';
 
 export default function SeatSelectionPage() {
   const { tripId } = useParams();
@@ -40,8 +41,38 @@ export default function SeatSelectionPage() {
           if (t.droppingPoints?.length > 0) setSelectedDropping(t.droppingPoints[0]);
         }
 
+        const fetchedSeats = seatsRes.data?.success ? seatsRes.data.data.seats || [] : [];
         if (seatsRes.data?.success) {
-          setSeats(seatsRes.data.data.seats || []);
+          setSeats(fetchedSeats);
+        }
+
+        const pendingRaw = sessionStorage.getItem('bb_pending_checkout');
+        if (pendingRaw) {
+          sessionStorage.removeItem('bb_pending_checkout');
+          try {
+            const pending = JSON.parse(pendingRaw);
+            if (pending.tripId === tripId && tripRes.data?.success && seatsRes.data?.success) {
+              const requestedSeats = Array.isArray(pending.selectedSeats) ? pending.selectedSeats : [];
+              const restored = restoreAvailableSeats(requestedSeats, fetchedSeats);
+              setSelectedSeats(restored.seats);
+
+              const currentTrip = tripRes.data.data.trip;
+              const boardingPoint = currentTrip.boardingPoints?.find(
+                (point) => point.pointName === pending.selectedBoarding?.pointName
+              );
+              const droppingPoint = currentTrip.droppingPoints?.find(
+                (point) => point.pointName === pending.selectedDropping?.pointName
+              );
+              if (boardingPoint) setSelectedBoarding(boardingPoint);
+              if (droppingPoint) setSelectedDropping(droppingPoint);
+
+              if (restored.unavailableCount > 0) {
+                setError('Some seats from your selection are no longer available. Please review your seats.');
+              }
+            }
+          } catch {
+            // Discard malformed or outdated checkout intent safely.
+          }
         }
       } catch (err) {
         setError(err.response?.data?.message || 'Failed to load seat layout.');

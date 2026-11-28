@@ -19,18 +19,21 @@ import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
 import SearchWidget from '../../components/booking/SearchWidget';
 import api from '../../services/api';
+import { getLocalDateOffset, shiftLocalDate, formatLocalDateLabel } from '../../utils/localDate';
 
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const sourceCity = searchParams.get('sourceCity') || 'Bengaluru';
-  const destinationCity = searchParams.get('destinationCity') || 'Hyderabad';
+  const sourceCity = searchParams.get('sourceCity') || '';
+  const destinationCity = searchParams.get('destinationCity') || '';
   const departureDate =
     searchParams.get('departureDate') ||
-    new Date(Date.now() + 86400000).toISOString().split('T')[0];
+    getLocalDateOffset(1);
 
   const [trips, setTrips] = useState([]);
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0, limit: 20 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showModify, setShowModify] = useState(false);
@@ -42,6 +45,10 @@ export default function SearchPage() {
   const [maxPrice, setMaxPrice] = useState(2500);
   const [sortBy, setSortBy] = useState('departure_asc'); // 'price_asc', 'price_desc', 'departure_asc', 'rating'
 
+  useEffect(() => {
+    setPage(1);
+  }, [sourceCity, destinationCity, departureDate]);
+
   // Fetch Trips from Backend
   useEffect(() => {
     const fetchTrips = async () => {
@@ -52,22 +59,32 @@ export default function SearchPage() {
           sourceCity,
           destinationCity,
           departureDate,
+          page,
+          limit: pagination.limit,
         };
 
         const res = await api.get('/trips', { params });
         if (res.data?.success) {
           setTrips(res.data.data.trips || []);
+          setPagination(res.data.data.pagination || { page, pages: 1, total: 0, limit: pagination.limit });
+        } else {
+          setTrips([]);
+          setPagination({ page: 1, pages: 1, total: 0, limit: pagination.limit });
+          setPage(1);
+          setError(res.data?.message || 'Failed to load trips. Please try again.');
         }
       } catch (err) {
         setError(err.response?.data?.message || 'Failed to load trips. Please try again.');
         setTrips([]);
+        setPagination({ page: 1, pages: 1, total: 0, limit: pagination.limit });
+        setPage(1);
       } finally {
         setLoading(false);
       }
     };
 
     fetchTrips();
-  }, [sourceCity, destinationCity, departureDate]);
+  }, [sourceCity, destinationCity, departureDate, page, pagination.limit]);
 
   // Extract unique bus types and operators for filter lists
   const availableBusTypes = useMemo(() => {
@@ -143,9 +160,8 @@ export default function SearchPage() {
 
   // Date Shift Helper (e.g. +1 day, -1 day)
   const shiftDate = (offsetDays) => {
-    const current = new Date(departureDate);
-    current.setDate(current.getDate() + offsetDays);
-    const newDateStr = current.toISOString().split('T')[0];
+    const newDateStr = shiftLocalDate(departureDate, offsetDays);
+    setPage(1);
     setSearchParams({
       sourceCity,
       destinationCity,
@@ -177,18 +193,18 @@ export default function SearchPage() {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <h1 style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                {sourceCity}
+                {sourceCity || 'Any origin'}
               </h1>
               <ArrowRight size={20} color="var(--color-accent-light)" />
               <h1 style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                {destinationCity}
+                {destinationCity || 'Any destination'}
               </h1>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginTop: '0.25rem', fontSize: '0.85rem', color: 'var(--color-text-secondary)' }}>
-              <span>{new Date(departureDate).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span>
+              <span>{formatLocalDateLabel(departureDate, 'en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span>
               <span>•</span>
               <span style={{ color: 'var(--color-accent-light)', fontWeight: 600 }}>
-                {filteredTrips.length} {filteredTrips.length === 1 ? 'Bus' : 'Buses'} Available
+                {filteredTrips.length} shown · {pagination.total} {pagination.total === 1 ? 'trip' : 'trips'} total
               </span>
             </div>
           </div>
@@ -677,6 +693,30 @@ export default function SearchPage() {
                   );
                 })}
               </div>
+            )}
+
+            {pagination.pages > 1 && (
+              <nav aria-label="Trip result pages" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '1rem', marginTop: '1.5rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage((currentPage) => Math.max(1, currentPage - 1))}
+                >
+                  Previous
+                </button>
+                <span aria-live="polite" style={{ color: 'var(--color-text-secondary)', fontSize: '0.85rem' }}>
+                  Page {page} of {pagination.pages}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={page >= pagination.pages || loading}
+                  onClick={() => setPage((currentPage) => Math.min(pagination.pages, currentPage + 1))}
+                >
+                  Next
+                </button>
+              </nav>
             )}
           </div>
         </div>

@@ -1,10 +1,46 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bus, Shield, Clock, Star, Zap, CheckCircle2, Award, Headphones, ArrowRight } from 'lucide-react';
 import Navbar from '../components/layout/Navbar';
 import Footer from '../components/layout/Footer';
 import SearchWidget from '../components/booking/SearchWidget';
+import PNRLookup from '../components/booking/PNRLookup';
+import api from '../services/api';
+
+const formatDuration = (minutes) => {
+  if (!Number.isFinite(minutes) || minutes <= 0) return 'Duration unavailable';
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return `${hours ? `${hours}h` : ''}${hours && remainingMinutes ? ' ' : ''}${remainingMinutes ? `${remainingMinutes}m` : ''}`;
+};
+
+const formatTripDate = (dateValue) => {
+  if (typeof dateValue !== 'string') return 'Date unavailable';
+  const [, month, day] = dateValue.slice(0, 10).split('-');
+  const monthName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(month) - 1];
+  return monthName ? `${Number(day)} ${monthName}` : 'Date unavailable';
+};
 
 export default function HomePage() {
+  const [featuredTrips, setFeaturedTrips] = useState([]);
+  const [tripsLoading, setTripsLoading] = useState(true);
+  const [tripsError, setTripsError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    api.get('/trips', { params: { limit: 3 } })
+      .then((res) => {
+        if (active && res.data?.success) setFeaturedTrips(res.data.data?.trips || []);
+      })
+      .catch((err) => {
+        if (active) setTripsError(err.response?.data?.message || 'Available trips could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setTripsLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
   return (
     <div
       style={{
@@ -98,10 +134,10 @@ export default function HomePage() {
           <div className="container">
             <div style={{ textAlign: 'center', marginBottom: '3rem' }}>
               <h2 style={{ fontSize: '2rem', fontWeight: 700, marginBottom: '0.5rem' }}>
-                Popular Express Corridors
+                Available Trips
               </h2>
               <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.95rem' }}>
-                Daily luxury sleeper and multi-axle services operating between major metropolises
+                Browse active trips and current fares from the live schedule.
               </p>
             </div>
 
@@ -112,34 +148,17 @@ export default function HomePage() {
                 gap: '1.5rem',
               }}
             >
-              {[
-                {
-                  from: 'Bengaluru',
-                  to: 'Hyderabad',
-                  duration: '9h',
-                  fare: '799',
-                  departures: '12 daily trips',
-                  operator: 'Kalyan Travels',
-                },
-                {
-                  from: 'Mumbai',
-                  to: 'Pune',
-                  duration: '3.5h',
-                  fare: '450',
-                  departures: '24 daily trips',
-                  operator: 'GreenLine Volvo',
-                },
-                {
-                  from: 'Bengaluru',
-                  to: 'Chennai',
-                  duration: '6h',
-                  fare: '599',
-                  departures: '18 daily trips',
-                  operator: 'SRS Luxury Lines',
-                },
-              ].map((route) => (
+              {featuredTrips.map((trip) => {
+                const route = trip.routeId || {};
+                const departureDate = formatTripDate(trip.departureDate);
+                const searchQuery = new URLSearchParams({
+                  sourceCity: route.sourceCity || '',
+                  destinationCity: route.destinationCity || '',
+                  ...(trip.departureDate ? { departureDate: trip.departureDate.slice(0, 10) } : {}),
+                });
+                return (
                 <div
-                  key={`${route.from}-${route.to}`}
+                  key={trip._id}
                   style={{
                     background: 'var(--color-bg-card)',
                     border: '1px solid var(--color-border)',
@@ -162,21 +181,21 @@ export default function HomePage() {
                           borderRadius: '6px',
                         }}
                       >
-                        {route.departures}
+                        {departureDate} · {trip.departureTime || 'Time unavailable'}
                       </span>
                       <span style={{ fontSize: '0.8rem', color: 'var(--color-accent-light)', fontWeight: 600 }}>
-                        {route.duration}
+                        {formatDuration(trip.routeId?.estimatedDurationMinutes)}
                       </span>
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}>
-                      <span style={{ fontSize: '1.15rem', fontWeight: 700 }}>{route.from}</span>
+                      <span style={{ fontSize: '1.15rem', fontWeight: 700 }}>{route.sourceCity || 'Origin'}</span>
                       <ArrowRight size={16} color="var(--color-accent-light)" />
-                      <span style={{ fontSize: '1.15rem', fontWeight: 700 }}>{route.to}</span>
+                      <span style={{ fontSize: '1.15rem', fontWeight: 700 }}>{route.destinationCity || 'Destination'}</span>
                     </div>
 
                     <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginBottom: '1.25rem' }}>
-                      Key operator: {route.operator}
+                      {trip.operatorId?.name || 'Operator details unavailable'}
                     </div>
                   </div>
 
@@ -192,12 +211,12 @@ export default function HomePage() {
                     <div>
                       <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>From</span>{' '}
                       <span style={{ fontSize: '1.2rem', fontWeight: 700, color: 'var(--color-accent-light)' }}>
-                        ₹{route.fare}
+                        ₹{trip.fares?.seater ?? '—'}
                       </span>
                     </div>
 
                     <Link
-                      to={`/search?sourceCity=${route.from}&destinationCity=${route.to}`}
+                      to={`/search?${searchQuery.toString()}`}
                       className="btn btn-secondary btn-sm"
                       style={{ fontSize: '0.8rem', padding: '0.35rem 0.75rem' }}
                     >
@@ -205,10 +224,19 @@ export default function HomePage() {
                     </Link>
                   </div>
                 </div>
-              ))}
+                );
+              })}
+              {tripsLoading && <p role="status" style={{ color: 'var(--color-text-secondary)' }}>Loading available trips…</p>}
+              {!tripsLoading && featuredTrips.length === 0 && (
+                <p role={tripsError ? 'alert' : 'status'} style={{ color: tripsError ? '#f87171' : 'var(--color-text-secondary)' }}>
+                  {tripsError || 'No trips are currently available.'}
+                </p>
+              )}
             </div>
           </div>
         </section>
+
+        <PNRLookup />
 
         {/* ─── Platform Pillars / Features ─── */}
         <section style={{ padding: '5rem 1.5rem' }}>

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MapPin, Calendar, ArrowRightLeft, Search } from 'lucide-react';
 import api from '../../services/api';
+import { getLocalDateOffset } from '../../utils/localDate';
 
 export default function SearchWidget({
   initialSource = '',
@@ -12,33 +13,43 @@ export default function SearchWidget({
   const navigate = useNavigate();
 
   const [cities, setCities] = useState([]);
+  const [suggestedRoutes, setSuggestedRoutes] = useState([]);
   const [sourceCity, setSourceCity] = useState(initialSource);
   const [destinationCity, setDestinationCity] = useState(initialDestination);
 
-  // Default to tomorrow's date
-  const getDefaultDate = () => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().split('T')[0];
-  };
-
-  const [departureDate, setDepartureDate] = useState(initialDate || getDefaultDate());
+  // Default to tomorrow using the user's local calendar date.
+  const [departureDate, setDepartureDate] = useState(initialDate || getLocalDateOffset(1));
   const [error, setError] = useState('');
+  const [citiesUnavailable, setCitiesUnavailable] = useState(false);
 
   // Fetch available cities from backend
   useEffect(() => {
-    const fetchCities = async () => {
-      try {
-        const res = await api.get('/routes/cities');
-        if (res.data?.success && res.data?.data?.allCities) {
-          setCities(res.data.data.allCities);
-        }
-      } catch {
-        // Fallback demo cities if backend is starting
-        setCities(['Bengaluru', 'Hyderabad', 'Mumbai', 'Pune', 'Chennai']);
+    const fetchSearchOptions = async () => {
+      const [citiesResult, routesResult] = await Promise.allSettled([
+        api.get('/routes/cities'),
+        api.get('/routes', { params: { limit: 3, isActive: true } }),
+      ]);
+
+      if (citiesResult.status === 'fulfilled' && citiesResult.value.data?.success) {
+        setCities(citiesResult.value.data.data?.allCities || []);
+        setCitiesUnavailable(false);
+      } else {
+        setCities([]);
+        setCitiesUnavailable(true);
+      }
+
+      if (routesResult.status === 'fulfilled' && routesResult.value.data?.success) {
+        setSuggestedRoutes(routesResult.value.data.data?.routes || []);
+      } else {
+        setSuggestedRoutes([]);
       }
     };
-    fetchCities();
+
+    fetchSearchOptions().catch(() => {
+      setCities([]);
+      setSuggestedRoutes([]);
+      setCitiesUnavailable(true);
+    });
   }, []);
 
   // Update if props change
@@ -77,7 +88,7 @@ export default function SearchWidget({
     navigate(`/search?${query.toString()}`);
   };
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateOffset(0);
 
   return (
     <div
@@ -301,6 +312,12 @@ export default function SearchWidget({
         </div>
       </form>
 
+      {citiesUnavailable && (
+        <p role="status" style={{ marginTop: '0.5rem', color: 'var(--color-text-muted)', fontSize: '0.8rem', textAlign: 'center' }}>
+          City suggestions are unavailable right now. You can still enter a city manually.
+        </p>
+      )}
+
       {error && (
         <div
           style={{
@@ -315,7 +332,7 @@ export default function SearchWidget({
       )}
 
       {/* Popular routes quick-select */}
-      {!compact && (
+      {!compact && suggestedRoutes.length > 0 && (
         <div
           style={{
             display: 'flex',
@@ -328,18 +345,14 @@ export default function SearchWidget({
             color: 'var(--color-text-secondary)',
           }}
         >
-          <span>Popular Routes:</span>
-          {[
-            { from: 'Bengaluru', to: 'Hyderabad' },
-            { from: 'Mumbai', to: 'Pune' },
-            { from: 'Bengaluru', to: 'Chennai' },
-          ].map((item) => (
+          <span>Available Routes:</span>
+          {suggestedRoutes.map((route) => (
             <button
-              key={`${item.from}-${item.to}`}
+              key={route._id}
               type="button"
               onClick={() => {
-                setSourceCity(item.from);
-                setDestinationCity(item.to);
+                setSourceCity(route.sourceCity);
+                setDestinationCity(route.destinationCity);
               }}
               style={{
                 background: 'rgba(255, 255, 255, 0.05)',
@@ -352,7 +365,7 @@ export default function SearchWidget({
                 transition: 'all 0.2s',
               }}
             >
-              {item.from} → {item.to}
+              {route.sourceCity} → {route.destinationCity}
             </button>
           ))}
         </div>

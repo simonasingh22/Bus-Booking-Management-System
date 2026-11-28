@@ -6,6 +6,20 @@ const { logAuditAction } = require('../../middleware/audit');
 const { assertOperatorOwnsTrip } = require('../../utils/operatorAuthorization');
 const { normalizeSeatNumbers } = require('../../utils/seatIntegrity');
 
+const toPublicSeat = (seat) => ({
+  _id: seat._id,
+  tripId: seat.tripId,
+  busId: seat.busId,
+  seatNumber: seat.seatNumber,
+  deck: seat.deck,
+  seatType: seat.seatType,
+  row: seat.row,
+  column: seat.column,
+  fare: seat.fare,
+  status: seat.status,
+  isLadiesOnly: seat.isLadiesOnly,
+});
+
 /**
  * @desc    Get all seats for a trip with automatic expired lock clearance
  * @route   GET /api/seats/trip/:tripId
@@ -41,7 +55,7 @@ const getSeatsByTrip = asyncHandler(async (req, res, next) => {
       locked: lockedCount,
       booked: bookedCount,
     },
-    seats,
+    seats: seats.map(toPublicSeat),
   });
 });
 
@@ -257,4 +271,5 @@ module.exports = {
   getSeatsByTrip,
   lockSeats,
   releaseSeats,
+  toPublicSeat,
 };
