@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Bus, Calendar, Clock, MapPin, Ticket, AlertTriangle, ArrowRight, X, CheckCircle2, RotateCcw } from 'lucide-react';
+import { Bus, AlertTriangle, X, CheckCircle2 } from 'lucide-react';
 import Navbar from '../../components/layout/Navbar';
 import Footer from '../../components/layout/Footer';
 import api from '../../services/api';
@@ -10,6 +10,7 @@ export default function MyBookingsPage() {
   const [activeTab, setActiveTab] = useState('upcoming'); // 'upcoming', 'completed', 'cancelled'
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [bookingsLoadFailed, setBookingsLoadFailed] = useState(false);
 
   // Cancellation Modal State
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
@@ -24,11 +25,14 @@ export default function MyBookingsPage() {
     setError('');
     try {
       const res = await api.get('/bookings/my-bookings');
-      if (res.data?.success) {
-        setBookings(res.data.data.bookings || []);
+      if (!res.data?.success) {
+        throw new Error(res.data?.message || 'Failed to retrieve bookings.');
       }
+      setBookings(res.data.data.bookings || []);
+      setBookingsLoadFailed(false);
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to retrieve bookings.');
+      setBookingsLoadFailed(true);
+      setError(err.response?.data?.message || err.message || 'Failed to retrieve bookings.');
     } finally {
       setLoading(false);
     }
@@ -126,6 +130,12 @@ export default function MyBookingsPage() {
           </p>
         </div>
 
+        {error && (
+          <div role="alert" style={{ marginBottom: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', background: 'rgba(192, 57, 43, 0.15)', color: '#f87171' }}>
+            {error}
+          </div>
+        )}
+
         {/* Tab Controls */}
         <div
           style={{
@@ -168,6 +178,11 @@ export default function MyBookingsPage() {
           <div style={{ textAlign: 'center', padding: '4rem 0', color: 'var(--color-text-muted)' }}>
             <div style={{ fontSize: '2.5rem', marginBottom: '0.75rem' }}>🎫</div>
             <p>Loading your reservations...</p>
+          </div>
+        ) : bookingsLoadFailed ? (
+          <div style={{ textAlign: 'center', padding: '3rem 1rem', color: 'var(--color-text-secondary)' }}>
+            <p style={{ marginBottom: '1rem' }}>Your bookings could not be loaded. Please try again.</p>
+            <button type="button" className="btn btn-secondary" onClick={fetchBookings}>Retry</button>
           </div>
         ) : currentList.length === 0 ? (
           <div

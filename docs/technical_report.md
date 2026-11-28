@@ -3,7 +3,7 @@
 **ALGIONS AI LABS PRIVATE LIMITED – Advanced Individual Project Assessment**  
 **Role:** Full-Stack Web Development  
 **Author:** Candidate Submission  
-**Stack:** MongoDB, Express.js, React 18, Node.js (JavaScript Only — No TypeScript)
+**Stack:** MongoDB, Express.js, React 19, Vite 8, React Router 7, Node.js (JavaScript Only — No TypeScript)
 
 ---
 
@@ -22,7 +22,7 @@ This report outlines the technical design, architectural patterns, concurrency m
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                    React 18 Single Page App                 │
+│                    React 19 Single Page App                 │
 │  (Vite • Tailwind CSS • Lucide Icons • React Router v7)      │
 └──────────────────────────────┬──────────────────────────────┘
                                │ HTTP / JSON / Cookies
@@ -141,7 +141,7 @@ The `/api/reports/trip-manifest/:tripId` endpoint achieves this by:
 
 ## 7. Automated Test Suite & Evidence
 
-The test suite runs natively via Node.js (`npm test --prefix server`):
+The following table records the original Phase 12 test baseline and is retained for historical context. It is not the current suite size.
 
 | Test Suite | Tests | Purpose | Status |
 | :--- | :---: | :--- | :---: |
@@ -156,6 +156,8 @@ The test suite runs natively via Node.js (`npm test --prefix server`):
 
 ---
 
+Current verification covers 114 backend tests across 17 `.test.js` files and 2 frontend helper tests. In this Windows environment, Node's multi-file `--test` runner cannot spawn test workers (`EPERM`), so the backend files were run one at a time with `node` and all assertions passed. From `server/`, `npm test` remains the standard command in environments that permit child-process creation. From `client/`, `npm test` runs the frontend helper suite.
+
 ## 8. Conclusion
 
-The application satisfies all assessment criteria, guarantees data integrity under concurrent traffic, enforces strict role-based controls, provides rich operational reporting, and is fully explainable and ready for reviewer walkthrough.
+The application provides customer booking, operator and administrator workflows, payment and cancellation handling, and operational reporting. Keep capability claims aligned with the implementation: refunds are simulated, and the customer profile route remains a placeholder.

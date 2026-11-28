@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Bus, User, LogOut, Ticket, LayoutDashboard, Menu, X } from 'lucide-react';
+import { Bus, LogOut, Ticket, LayoutDashboard, Menu, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
 export default function Navbar() {
@@ -12,6 +12,7 @@ export default function Navbar() {
   const handleLogout = async () => {
     await logout();
     setDropdownOpen(false);
+    setMobileMenuOpen(false);
     navigate('/');
   };
 
@@ -38,6 +39,7 @@ export default function Navbar() {
         {/* Brand */}
         <Link
           to="/"
+          onClick={() => setMobileMenuOpen(false)}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -134,7 +136,7 @@ export default function Navbar() {
         </nav>
 
         {/* Right side auth status */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+        <div className="desktop-account" style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
           {isAuthenticated() ? (
             <div style={{ position: 'relative' }}>
               <button
@@ -285,7 +287,42 @@ export default function Navbar() {
             </div>
           )}
         </div>
+        <button
+          type="button"
+          className="mobile-menu-toggle"
+          aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          aria-expanded={mobileMenuOpen}
+          aria-controls="mobile-navigation"
+          onClick={() => setMobileMenuOpen((open) => !open)}
+        >
+          {mobileMenuOpen ? <X size={21} /> : <Menu size={21} />}
+        </button>
       </div>
+      <nav
+        id="mobile-navigation"
+        className="mobile-nav"
+        aria-label="Mobile navigation"
+        hidden={!mobileMenuOpen}
+      >
+        <Link to="/search" onClick={() => setMobileMenuOpen(false)}>Book Bus</Link>
+        {isAuthenticated() ? (
+          <>
+            <Link to="/my-bookings" onClick={() => setMobileMenuOpen(false)}>My Bookings</Link>
+            {(isAdmin() || isOperator()) && (
+              <Link to="/admin" onClick={() => setMobileMenuOpen(false)}>
+                {isAdmin() ? 'Admin Portal' : 'Operator Portal'}
+              </Link>
+            )}
+            <span className="mobile-nav-account">Signed in as {user?.name}</span>
+            <button type="button" onClick={handleLogout}>Sign Out</button>
+          </>
+        ) : (
+          <>
+            <Link to="/login" onClick={() => setMobileMenuOpen(false)}>Login</Link>
+            <Link to="/register" onClick={() => setMobileMenuOpen(false)}>Register</Link>
+          </>
+        )}
+      </nav>
     </header>
   );
 }

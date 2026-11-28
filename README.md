@@ -27,11 +27,11 @@ A production-quality, full-stack Bus Booking Management System built on the MERN
 
 ## 🛠️ Tech Stack
 
-**Frontend:** React 18 · Vite · Tailwind CSS v4 · React Router DOM v6 · Axios · Lucide React · React Hook Form  
+**Frontend:** React 19 · Vite 8 · Tailwind CSS v4 · React Router DOM v7 · Axios · Lucide React · React Hook Form
 **Backend:** Node.js · Express.js · Mongoose · JWT · bcryptjs · Razorpay (test mode)  
 **Database:** MongoDB (local or Atlas free tier)  
 **Docs:** Swagger/OpenAPI  
-**Testing:** Vitest  
+**Testing:** Node.js built-in `node:test` (backend and frontend helper tests)
 
 ---
 
@@ -39,7 +39,7 @@ A production-quality, full-stack Bus Booking Management System built on the MERN
 
 ### Prerequisites
 
-- Node.js ≥ 18
+- Node.js 20.19+ or 22.12+ (required by the current Vite toolchain)
 - MongoDB running locally OR MongoDB Atlas account (free tier)
 - npm ≥ 9
 
@@ -60,7 +60,7 @@ npm install
 npm run dev
 ```
 
-Server starts at: `http://localhost:5000`  
+For local development, the server starts at: `http://localhost:5000`
 API Docs: `http://localhost:5000/api/docs`  
 Health check: `http://localhost:5000/api/health`
 
@@ -75,6 +75,24 @@ npm run dev
 ```
 
 Client starts at: `http://localhost:5173`
+
+### 4. Tests and quality checks
+
+Run the backend test suite from `server/`:
+
+```bash
+npm test
+```
+
+Run the frontend helper tests, production build, and lint checks from `client/`:
+
+```bash
+npm test
+npm run build
+npm run lint
+```
+
+Lint may report existing warnings; fix any errors before considering a change complete.
 
 ---
 
@@ -179,9 +197,10 @@ state and do not call a Razorpay refund API.
 
 ## ⚠️ Known Limitations
 
-- Currently in Phase 1 (scaffolding). Full features added in subsequent phases.
+- This repository includes the customer booking flow, operator/admin dashboards, security controls, API documentation, and automated tests described above. Some account profile and refund-provider capabilities remain limited as described below.
 - Payment integration is test mode only – never use live keys.
-- Refunds are simulated (status updates), not actual bank refunds.
+- Refunds are simulated locally (status updates); the application does not issue bank refunds through Razorpay.
+- The customer profile route is a placeholder and does not yet provide profile editing.
 
 ---
 
