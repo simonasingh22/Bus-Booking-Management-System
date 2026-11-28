@@ -259,6 +259,7 @@ describe('Operator company authorization', () => {
       _id: ids.paymentB,
       userId: ids.operatorA,
       gateway: 'test_simulation',
+      orderCreationStatus: 'ready',
       status: 'created',
       bookingId: ids.bookingB,
     }));

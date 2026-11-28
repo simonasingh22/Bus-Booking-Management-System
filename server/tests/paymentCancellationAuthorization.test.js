@@ -10,6 +10,10 @@ const AuditLog = require('../modules/auditLogs/AuditLog.model');
 const previousJwtSecret = process.env.JWT_SECRET;
 const testJwtSecret = 'phase12a3-payment-cancel-auth-test-secret';
 process.env.JWT_SECRET = testJwtSecret;
+const previousRazorpayKeyId = process.env.RAZORPAY_KEY_ID;
+const previousRazorpayKeySecret = process.env.RAZORPAY_KEY_SECRET;
+process.env.RAZORPAY_KEY_ID = 'rzp_test_phase12a3key';
+process.env.RAZORPAY_KEY_SECRET = 'phase12a3-payment-test-secret';
 
 const paymentRoutes = require('../modules/payments/payments.routes');
 const cancellationRoutes = require('../modules/cancellations/cancellations.routes');
@@ -64,6 +68,10 @@ after(async () => {
   await new Promise((resolve) => server.close(resolve));
   if (previousJwtSecret === undefined) delete process.env.JWT_SECRET;
   else process.env.JWT_SECRET = previousJwtSecret;
+  if (previousRazorpayKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+  else process.env.RAZORPAY_KEY_ID = previousRazorpayKeyId;
+  if (previousRazorpayKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+  else process.env.RAZORPAY_KEY_SECRET = previousRazorpayKeySecret;
 });
 
 const request = (path, { id, role = 'customer', method = 'GET', body } = {}) => {
@@ -110,6 +118,8 @@ describe('Payment and cancellation ownership authorization', () => {
       _id: ids.payment,
       userId: ids.customerA,
       gateway: 'razorpay',
+      orderCreationStatus: 'ready',
+      razorpayOrderId: 'order-customer-a',
       status: 'created',
       bookingId: null,
     }));
@@ -130,12 +140,18 @@ describe('Payment and cancellation ownership authorization', () => {
       _id: ids.payment,
       userId: ids.customerA,
       gateway: 'test_simulation',
+      orderCreationStatus: 'ready',
+      razorpayOrderId: 'order-local-simulation',
       status: 'created',
       bookingId: null,
       saveCount: 0,
-      async save() { this.saveCount += 1; },
     };
     stub(t, Payment, 'findOne', () => queryResult(payment));
+    stub(t, Payment, 'findOneAndUpdate', async (_filter, update) => {
+      Object.assign(payment, update.$set);
+      payment.saveCount += 1;
+      return payment;
+    });
     const body = {
       razorpayOrderId: 'order-local-simulation',
       razorpayPaymentId: 'pay-local-simulation',

@@ -38,16 +38,105 @@ const isValidRazorpaySignature = (orderId, paymentId, signature, secret) => {
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
 };
 
+const toAmountInPaise = (amount) => {
+  const amountInRupees = Number(amount);
+  if (!Number.isFinite(amountInRupees) || amountInRupees <= 0) return null;
+  const amountInPaise = Math.round(amountInRupees * 100);
+  return Number.isSafeInteger(amountInPaise) && amountInPaise > 0 ? amountInPaise : null;
+};
+
+const getRazorpayCredentials = () => {
+  const keyId = process.env.RAZORPAY_KEY_ID || '';
+  const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
+  if (!keyId.startsWith('rzp_test_') || keyId === 'rzp_test_placeholder' || !keySecret) return null;
+  return { keyId, keySecret };
+};
+
+const makeOrderReceipt = (userId, idempotencyKey) => {
+  const digest = crypto.createHash('sha256').update(`${userId}:${idempotencyKey}`).digest('hex').slice(0, 32);
+  return `bb_${digest}`;
+};
+
+const getOrderResult = (payment, amountInPaise, keyId) => ({
+  orderId: payment.razorpayOrderId,
+  amount: amountInPaise,
+  currency: payment.currency,
+  keyId: keyId || null,
+  receipt: payment.receipt,
+  paymentId: payment._id,
+  gateway: payment.gateway,
+});
+
+const sendCapturedPayment = (res, payment) => sendSuccess(res, 200, 'Payment verified and captured successfully.', {
+  verified: true,
+  paymentId: payment.razorpayPaymentId,
+  orderId: payment.razorpayOrderId,
+  status: 'captured',
+});
+
+const fetchRazorpayPayment = async (paymentId, credentials) => {
+  let response;
+  try {
+    response = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${credentials.keyId}:${credentials.keySecret}`).toString('base64')}`,
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch {
+    throw new AppError('Unable to confirm payment status with Razorpay. Please retry verification.', 502);
+  }
+
+  if (!response.ok) {
+    throw new AppError('Unable to confirm payment status with Razorpay. Please retry verification.', 502);
+  }
+
+  try {
+    return await response.json();
+  } catch {
+    throw new AppError('Razorpay returned an invalid payment status response.', 502);
+  }
+};
+
 /**
  * @desc    Create Razorpay Order (Test Mode)
  * @route   POST /api/payments/create-order
  * @access  Private
  */
 const createOrder = asyncHandler(async (req, res, next) => {
-  const { amount, currency = 'INR', bookingId, receipt } = req.body;
-
-  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+  const {
+    amount,
+    currency = 'INR',
+    bookingId,
+    idempotencyKey: suppliedIdempotencyKey,
+    gateway: requestedGateway,
+  } = req.body;
+  const amountInPaise = toAmountInPaise(amount);
+  if (!amountInPaise) {
     return next(new AppError('Please provide a valid payment amount.', 400));
+  }
+  if (typeof currency !== 'string' || currency.toUpperCase() !== 'INR') {
+    return next(new AppError('Only INR payments are supported.', 400));
+  }
+  const normalizedCurrency = 'INR';
+  if (requestedGateway !== undefined && !['razorpay', 'test_simulation'].includes(requestedGateway)) {
+    return next(new AppError('Payment gateway must be razorpay or test_simulation.', 400));
+  }
+  if (
+    suppliedIdempotencyKey !== undefined &&
+    (typeof suppliedIdempotencyKey !== 'string' || !suppliedIdempotencyKey.trim() || suppliedIdempotencyKey.length > 128)
+  ) {
+    return next(new AppError('Idempotency key must be a non-empty string of at most 128 characters.', 400));
+  }
+
+  const idempotencyKey = suppliedIdempotencyKey?.trim() || crypto.randomUUID();
+  const credentials = getRazorpayCredentials();
+  const gateway = requestedGateway || (credentials ? 'razorpay' : 'test_simulation');
+  if (gateway === 'razorpay' && !credentials) {
+    return next(new AppError('Razorpay test credentials are not configured.', 503));
+  }
+  if (gateway === 'test_simulation' && process.env.NODE_ENV === 'production') {
+    return next(new AppError('Payment simulation is disabled in production.', 403));
   }
 
   if (bookingId) {
@@ -55,25 +144,65 @@ const createOrder = asyncHandler(async (req, res, next) => {
     if (!booking || String(booking.userId) !== String(req.user._id)) {
       return next(new AppError('Booking not found.', 404));
     }
-    if (booking.bookingStatus !== 'pending' || Number(booking.totalAmount) !== Number(amount)) {
+    if (booking.bookingStatus !== 'pending' || Number(booking.totalAmount) !== amountInPaise / 100) {
       return next(new AppError('Payment amount does not match the pending booking.', 400));
     }
   }
 
-  const amountInPaise = Math.round(Number(amount) * 100);
-  const orderReceipt = receipt || `rcpt_${Date.now()}`;
+  const orderReceipt = makeOrderReceipt(req.user._id, idempotencyKey);
+  let existingPayment = await Payment.findOne({ userId: req.user._id, idempotencyKey });
+  if (existingPayment) {
+    if (
+      Number(existingPayment.amount) !== amountInPaise / 100 ||
+      existingPayment.currency !== normalizedCurrency ||
+      existingPayment.gateway !== gateway
+    ) {
+      return next(new AppError('This idempotency key was already used for a different payment request.', 409));
+    }
+    if (existingPayment.orderCreationStatus === 'ready' && existingPayment.razorpayOrderId) {
+      return sendSuccess(res, 200, 'Existing payment order returned (idempotent).', {
+        ...getOrderResult(existingPayment, amountInPaise, gateway === 'razorpay' ? credentials.keyId : null),
+      });
+    }
+    if (existingPayment.orderCreationStatus === 'failed') {
+      return next(new AppError('Payment order creation failed. Start a new payment attempt.', 409));
+    }
+    return next(new AppError('Payment order creation is still being processed. Retry with the same request shortly.', 409));
+  }
 
-  const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_test_placeholder';
-  const keySecret = process.env.RAZORPAY_KEY_SECRET || 'placeholder_secret';
+  const localOrderId = gateway === 'test_simulation' ? `order_sim_${crypto.randomUUID()}` : undefined;
+  let paymentDoc;
+  try {
+    paymentDoc = await Payment.create({
+      ...(bookingId ? { bookingId } : {}),
+      userId: req.user._id,
+      amount: amountInPaise / 100,
+      currency: normalizedCurrency,
+      gateway,
+      idempotencyKey,
+      receipt: orderReceipt,
+      orderCreationStatus: gateway === 'test_simulation' ? 'ready' : 'creating',
+      ...(localOrderId ? { razorpayOrderId: localOrderId } : {}),
+      status: 'created',
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      existingPayment = await Payment.findOne({ userId: req.user._id, idempotencyKey });
+      if (existingPayment?.orderCreationStatus === 'ready' && existingPayment.razorpayOrderId) {
+        return sendSuccess(res, 200, 'Existing payment order returned (idempotent).', {
+          ...getOrderResult(existingPayment, amountInPaise, gateway === 'razorpay' ? credentials.keyId : null),
+        });
+      }
+      return next(new AppError('Payment order creation is already in progress for this request.', 409));
+    }
+    throw error;
+  }
 
-  let orderId = `order_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-  let gateway = 'test_simulation';
-
-  // If live/real test credentials provided (not placeholder), try calling Razorpay API
-  if (keyId.startsWith('rzp_test_') && keyId !== 'rzp_test_placeholder') {
+  if (gateway === 'razorpay') {
+    let response;
     try {
-      const basicAuth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
-      const response = await fetch('https://api.razorpay.com/v1/orders', {
+      const basicAuth = Buffer.from(`${credentials.keyId}:${credentials.keySecret}`).toString('base64');
+      response = await fetch('https://api.razorpay.com/v1/orders', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -81,57 +210,65 @@ const createOrder = asyncHandler(async (req, res, next) => {
         },
         body: JSON.stringify({
           amount: amountInPaise,
-          currency,
+          currency: normalizedCurrency,
           receipt: orderReceipt,
         }),
+        signal: AbortSignal.timeout(10000),
       });
-
-      if (response.ok) {
-        const data = await response.json();
-        if (!data?.id) {
-          return next(new AppError('Razorpay order creation failed.', 502));
-        }
-        orderId = data.id;
-        gateway = 'razorpay';
-      } else {
-        return next(new AppError('Razorpay order creation failed.', 502));
-      }
     } catch {
+      paymentDoc.orderCreationStatus = 'failed';
+      paymentDoc.status = 'failed';
+      paymentDoc.failureReason = 'Razorpay order creation failed.';
+      await paymentDoc.save();
       return next(new AppError('Razorpay order creation failed.', 502));
     }
-  }
 
-  const paymentDoc = await Payment.findOneAndUpdate(
-    { razorpayOrderId: orderId, userId: req.user._id },
-    {
-      $setOnInsert: {
-        ...(bookingId ? { bookingId } : {}),
-        userId: req.user._id,
-        amount: Number(amount),
-        currency,
-        gateway,
-        razorpayOrderId: orderId,
-        status: 'created',
-      },
-    },
-    { new: true, upsert: true, setDefaultsOnInsert: true, runValidators: true }
-  );
+    if (!response.ok) {
+      paymentDoc.orderCreationStatus = 'failed';
+      paymentDoc.status = 'failed';
+      paymentDoc.failureReason = 'Razorpay order creation failed.';
+      await paymentDoc.save();
+      return next(new AppError('Razorpay order creation failed.', 502));
+    }
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (
+      !data?.id ||
+      Number(data.amount) !== amountInPaise ||
+      data.currency !== normalizedCurrency ||
+      (data.receipt && data.receipt !== orderReceipt)
+    ) {
+      paymentDoc.orderCreationStatus = 'failed';
+      paymentDoc.status = 'failed';
+      paymentDoc.failureReason = 'Razorpay returned an invalid order response.';
+      await paymentDoc.save();
+      return next(new AppError('Razorpay returned an invalid order response.', 502));
+    }
+
+    paymentDoc.razorpayOrderId = data.id;
+    paymentDoc.orderCreationStatus = 'ready';
+    try {
+      await paymentDoc.save();
+    } catch {
+      return next(new AppError('Razorpay created the order, but it could not be recorded. Retry with the same request key.', 503));
+    }
+  }
 
   await logAuditAction({
     req,
     action: 'PAYMENT_INITIATED',
     entityType: 'Payment',
-    entityId: orderId,
-    details: { amount, currency, orderId, bookingId },
+    entityId: paymentDoc.razorpayOrderId,
+    details: { amount: amountInPaise / 100, currency: normalizedCurrency, orderId: paymentDoc.razorpayOrderId, bookingId },
   });
 
-  sendSuccess(res, 201, 'Razorpay order created successfully.', {
-    orderId,
-    amount: amountInPaise,
-    currency,
-    keyId,
-    receipt: orderReceipt,
-    paymentId: paymentDoc?._id,
+  sendSuccess(res, 201, 'Payment order created successfully.', {
+    ...getOrderResult(paymentDoc, amountInPaise, gateway === 'razorpay' ? credentials.keyId : null),
   });
 });
 
@@ -152,12 +289,18 @@ const verifyPayment = asyncHandler(async (req, res, next) => {
   if (!razorpayOrderId || !razorpayPaymentId) {
     return next(new AppError('Please provide razorpayOrderId and razorpayPaymentId.', 400));
   }
+  if (typeof isSimulation !== 'boolean') {
+    return next(new AppError('isSimulation must be a boolean.', 400));
+  }
 
   // Bind verification to the authenticated user's order before signature or
   // simulation handling. The client flag alone never establishes simulation.
   let payment = await Payment.findOne({ razorpayOrderId, userId: req.user._id });
   if (!payment) {
     return next(new AppError('Payment order was not found for this account.', 404));
+  }
+  if (payment.orderCreationStatus !== 'ready') {
+    return next(new AppError('Payment order is not ready for verification.', 409));
   }
 
   if (req.user.role === 'operator') {
@@ -199,11 +342,32 @@ const verifyPayment = asyncHandler(async (req, res, next) => {
     }
   }
 
-  const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
+  if (payment.status === 'captured') {
+    if (payment.razorpayPaymentId !== razorpayPaymentId) {
+      return next(new AppError('This order is already captured by a different payment.', 409));
+    }
+    if (payment.gateway === 'razorpay' && payment.razorpaySignature !== razorpaySignature) {
+      return next(new AppError('Payment signature verification failed.', 400));
+    }
+    if (payment.gateway === 'test_simulation' && isSimulation !== true) {
+      return next(new AppError('Payment signature verification failed.', 400));
+    }
+    return sendCapturedPayment(res, payment);
+  }
+
   const isSimulationPayment = payment.gateway === 'test_simulation';
+  const credentials = isSimulationPayment ? null : getRazorpayCredentials();
+  if (!isSimulationPayment && !credentials) {
+    return next(new AppError('Razorpay test credentials are not configured.', 503));
+  }
   const isValid = isSimulationPayment
     ? isSimulation === true
-    : isSimulation !== true && isValidRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature, keySecret);
+    : isSimulation === false && isValidRazorpaySignature(
+      payment.razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature,
+      credentials.keySecret
+    );
 
   if (!isValid) {
     await logAuditAction({
@@ -221,12 +385,98 @@ const verifyPayment = asyncHandler(async (req, res, next) => {
     return next(new AppError('This payment has already been refunded.', 409));
   }
 
-  if (payment.status !== 'captured') {
-    payment.status = 'captured';
-    // Preserve the server-side gateway classification established at order creation.
-    payment.razorpayPaymentId = razorpayPaymentId;
-    payment.razorpaySignature = razorpaySignature || null;
-    await payment.save();
+  if (!isSimulationPayment) {
+    let gatewayPayment;
+    try {
+      gatewayPayment = await fetchRazorpayPayment(razorpayPaymentId, credentials);
+    } catch (error) {
+      return next(error);
+    }
+
+    if (
+      gatewayPayment?.id !== razorpayPaymentId ||
+      gatewayPayment?.order_id !== payment.razorpayOrderId ||
+      Number(gatewayPayment?.amount) !== toAmountInPaise(payment.amount) ||
+      gatewayPayment?.currency !== payment.currency
+    ) {
+      return next(new AppError('Razorpay payment does not match this order.', 409));
+    }
+
+    if (!['captured', 'authorized', 'failed'].includes(gatewayPayment.status)) {
+      return next(new AppError('Razorpay has not confirmed a completed payment.', 409));
+    }
+
+    if (gatewayPayment.status !== 'captured') {
+      try {
+        const updatedPayment = await Payment.findOneAndUpdate(
+          {
+            _id: payment._id,
+            userId: req.user._id,
+            gateway: 'razorpay',
+            status: { $in: ['created', 'authorized', 'failed'] },
+          },
+          {
+            $set: {
+              status: gatewayPayment.status,
+              razorpayPaymentId,
+              razorpaySignature,
+            },
+          },
+          { new: true, runValidators: true }
+        );
+        if (!updatedPayment) {
+          const latestPayment = await Payment.findById(payment._id);
+          if (latestPayment?.status === 'captured' && latestPayment.razorpayPaymentId === razorpayPaymentId) {
+            return sendCapturedPayment(res, latestPayment);
+          }
+          return next(new AppError('Payment state changed while verification was in progress. Retry verification.', 409));
+        }
+      } catch (error) {
+        if (error.code === 11000) {
+          return next(new AppError('This Razorpay payment is already linked to another payment record.', 409));
+        }
+        throw error;
+      }
+      if (gatewayPayment.status === 'failed') {
+        return next(new AppError('Razorpay reports that this payment failed. Retry with a new payment attempt.', 402));
+      }
+      return next(new AppError('Razorpay authorized the payment but has not captured it yet.', 409));
+    }
+  } else if (payment.status === 'captured') {
+    return next(new AppError('This order is already captured.', 409));
+  }
+
+  let capturedPayment;
+  try {
+    capturedPayment = await Payment.findOneAndUpdate(
+      {
+        _id: payment._id,
+        userId: req.user._id,
+        gateway: payment.gateway,
+        status: { $in: ['created', 'authorized', 'failed'] },
+      },
+      {
+        $set: {
+          status: 'captured',
+          razorpayPaymentId,
+          razorpaySignature: isSimulationPayment ? null : razorpaySignature,
+        },
+      },
+      { new: true, runValidators: true }
+    );
+  } catch (error) {
+    if (error.code === 11000) {
+      return next(new AppError('This payment is already linked to another payment record.', 409));
+    }
+    throw error;
+  }
+
+  if (!capturedPayment) {
+    const latestPayment = await Payment.findById(payment._id);
+    if (latestPayment?.status === 'captured' && latestPayment.razorpayPaymentId === razorpayPaymentId) {
+      return sendCapturedPayment(res, latestPayment);
+    }
+    return next(new AppError('Payment state changed while verification was in progress. Retry verification.', 409));
   }
 
   await logAuditAction({
@@ -237,12 +487,7 @@ const verifyPayment = asyncHandler(async (req, res, next) => {
     details: { orderId: razorpayOrderId, bookingId },
   });
 
-  sendSuccess(res, 200, 'Payment verified and captured successfully.', {
-    verified: true,
-    paymentId: razorpayPaymentId,
-    orderId: razorpayOrderId,
-    status: 'captured',
-  });
+  sendCapturedPayment(res, capturedPayment);
 });
 
 /**
