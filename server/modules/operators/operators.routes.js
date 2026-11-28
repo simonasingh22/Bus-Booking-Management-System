@@ -8,6 +8,7 @@ const {
   deleteOperator,
 } = require('./operators.controller');
 const { protect, restrictTo, optionalAuth } = require('../../middleware/auth');
+const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
 
 /**
  * @swagger
@@ -55,10 +56,11 @@ router.get('/', optionalAuth, getAllOperators);
  *       404:
  *         description: Operator not found
  */
-router.get('/:id', getOperatorById);
+router.get('/:id', optionalAuth, getOperatorById);
 
 // Protected routes below
 router.use(protect);
+router.use(requireOperatorCompany);
 
 /**
  * @swagger

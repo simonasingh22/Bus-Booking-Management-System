@@ -1,7 +1,10 @@
+const crypto = require('crypto');
 const Seat = require('./Seat.model');
 const Trip = require('../trips/Trip.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const { assertOperatorOwnsTrip } = require('../../utils/operatorAuthorization');
+const { normalizeSeatNumbers } = require('../../utils/seatIntegrity');
 
 /**
  * @desc    Get all seats for a trip with automatic expired lock clearance
@@ -19,8 +22,8 @@ const getSeatsByTrip = asyncHandler(async (req, res, next) => {
   // Auto-release expired locks on read
   const now = new Date();
   await Seat.updateMany(
-    { tripId, status: 'locked', lockExpiresAt: { $lt: now } },
-    { status: 'available', lockedBy: null, lockedAt: null, lockExpiresAt: null }
+    { tripId, status: 'locked', lockExpiresAt: { $lte: now } },
+    { status: 'available', lockedBy: null, lockedAt: null, lockExpiresAt: null, lockToken: null }
   );
 
   const seats = await Seat.find({ tripId }).sort({ deck: 1, row: 1, column: 1 });
@@ -50,12 +53,14 @@ const getSeatsByTrip = asyncHandler(async (req, res, next) => {
 const lockSeats = asyncHandler(async (req, res, next) => {
   const { tripId, seatNumbers } = req.body;
 
-  if (!tripId || !seatNumbers || !Array.isArray(seatNumbers) || seatNumbers.length === 0) {
+  if (!tripId) {
     return next(new AppError('Please provide tripId and an array of seatNumbers to lock.', 400));
   }
-
-  if (seatNumbers.length > 6) {
-    return next(new AppError('You can select a maximum of 6 seats per transaction.', 400));
+  let normalizedSeats;
+  try {
+    normalizedSeats = normalizeSeatNumbers(seatNumbers);
+  } catch (error) {
+    return next(error);
   }
 
   const trip = await Trip.findById(tripId);
@@ -63,49 +68,116 @@ const lockSeats = asyncHandler(async (req, res, next) => {
     return next(new AppError('Trip is no longer accepting new bookings.', 400));
   }
 
+  if (req.user.role === 'operator') {
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
   const now = new Date();
   const lockExpiresAt = new Date(now.getTime() + 10 * 60 * 1000); // 10 minutes lock
+  const lockToken = crypto.randomUUID();
 
   const successfullyLocked = [];
+  const newlyLocked = [];
 
   // Atomic lock attempt for each seat
-  for (const seatNum of seatNumbers) {
-    const lockedDoc = await Seat.findOneAndUpdate(
-      {
-        tripId,
-        seatNumber: seatNum.trim().toUpperCase(),
-        $or: [
-          { status: 'available' },
-          { status: 'locked', lockExpiresAt: { $lt: now } }, // expired lock takeover
-          { status: 'locked', lockedBy: req.user._id }, // re-lock / extend by same user
-        ],
-      },
-      {
-        status: 'locked',
-        lockedBy: req.user._id,
-        lockedAt: now,
-        lockExpiresAt,
-      },
-      { new: true }
-    );
+  try {
+    for (const seatNum of normalizedSeats) {
+      const lockedDoc = await Seat.findOneAndUpdate(
+        {
+          tripId,
+          seatNumber: seatNum,
+          $or: [
+            { status: 'available' },
+            { status: 'locked', lockExpiresAt: { $lte: now } },
+          ],
+        },
+        {
+          $set: {
+            status: 'locked',
+            lockedBy: req.user._id,
+            lockedAt: now,
+            lockExpiresAt,
+            lockToken,
+          },
+        },
+        { new: true }
+      );
 
-    if (!lockedDoc) {
-      // Concurrency conflict! Rollback any seats locked so far in this batch
-      if (successfullyLocked.length > 0) {
+      if (lockedDoc) {
+        newlyLocked.push(seatNum);
+        successfullyLocked.push(seatNum);
+        continue;
+      }
+
+      // Re-lock by the same customer extends the existing lock without making
+      // that pre-existing reservation part of this batch's rollback.
+      const renewedLock = await Seat.findOneAndUpdate(
+        {
+          tripId,
+          seatNumber: seatNum,
+          status: 'locked',
+          lockedBy: req.user._id,
+          lockExpiresAt: { $gt: now },
+        },
+        { $set: { lockExpiresAt, lockToken } },
+        { new: true }
+      );
+
+      if (!renewedLock) {
         await Seat.updateMany(
-          { tripId, seatNumber: { $in: successfullyLocked } },
-          { status: 'available', lockedBy: null, lockedAt: null, lockExpiresAt: null }
+          {
+            tripId,
+            seatNumber: { $in: newlyLocked },
+            status: 'locked',
+            lockedBy: req.user._id,
+            lockToken,
+          },
+          { $set: { status: 'available', lockedBy: null, lockedAt: null, lockExpiresAt: null, lockToken: null } }
+        );
+        return next(
+          new AppError(
+            `Seat ${seatNum} was just selected by another passenger. Please choose an available seat.`,
+            409
+          )
         );
       }
-      return next(
-        new AppError(
-          `Seat ${seatNum} was just selected by another passenger. Please choose an available seat.`,
-          409 // HTTP 409 Conflict
-        )
+      successfullyLocked.push(seatNum);
+    }
+  } catch (error) {
+    if (newlyLocked.length) {
+      await Seat.updateMany(
+        {
+          tripId,
+          seatNumber: { $in: newlyLocked },
+          status: 'locked',
+          lockedBy: req.user._id,
+          lockToken,
+        },
+        { $set: { status: 'available', lockedBy: null, lockedAt: null, lockExpiresAt: null, lockToken: null } }
       );
     }
+    throw error;
+  }
 
-    successfullyLocked.push(seatNum.trim().toUpperCase());
+  // A trip may have been cancelled after the initial read but while the batch
+  // was acquiring its seats. Recheck before returning a successful lock.
+  const stillOpenTrip = await Trip.findOne({ _id: tripId, status: 'scheduled' }).select('_id');
+  if (!stillOpenTrip) {
+    await Seat.updateMany(
+      {
+        tripId,
+        seatNumber: { $in: successfullyLocked },
+        status: 'locked',
+        lockedBy: req.user._id,
+        lockToken,
+      },
+      { $set: { status: 'available', lockedBy: null, lockedAt: null, lockExpiresAt: null, lockToken: null } }
+    );
+    return next(new AppError('Trip is no longer accepting new bookings.', 409));
   }
 
   await logAuditAction({
@@ -131,13 +203,29 @@ const lockSeats = asyncHandler(async (req, res, next) => {
 const releaseSeats = asyncHandler(async (req, res, next) => {
   const { tripId, seatNumbers } = req.body;
 
-  if (!tripId || !seatNumbers || !Array.isArray(seatNumbers)) {
+  if (!tripId) {
     return next(new AppError('Please provide tripId and seatNumbers.', 400));
+  }
+  let normalizedSeats;
+  try {
+    normalizedSeats = normalizeSeatNumbers(seatNumbers);
+  } catch (error) {
+    return next(error);
+  }
+
+  if (req.user.role === 'operator') {
+    const trip = await Trip.findById(tripId);
+    if (!trip) return next(new AppError('Trip not found.', 404));
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   const query = {
     tripId,
-    seatNumber: { $in: seatNumbers.map((s) => s.trim().toUpperCase()) },
+    seatNumber: { $in: normalizedSeats },
     status: 'locked',
   };
 
@@ -151,6 +239,7 @@ const releaseSeats = asyncHandler(async (req, res, next) => {
     lockedBy: null,
     lockedAt: null,
     lockExpiresAt: null,
+    lockToken: null,
   });
 
   await logAuditAction({
@@ -158,10 +247,10 @@ const releaseSeats = asyncHandler(async (req, res, next) => {
     action: 'SEAT_RELEASE',
     entityType: 'Seat',
     entityId: tripId,
-    details: { seats: seatNumbers },
+    details: { seats: normalizedSeats },
   });
 
-  sendSuccess(res, 200, 'Seats released successfully.', { tripId, releasedSeats: seatNumbers });
+  sendSuccess(res, 200, 'Seats released successfully.', { tripId, releasedSeats: normalizedSeats });
 });
 
 module.exports = {

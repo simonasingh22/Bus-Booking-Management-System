@@ -6,6 +6,7 @@ const {
   getOccupancySummary,
 } = require('./reports.controller');
 const { protect, restrictTo } = require('../../middleware/auth');
+const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
 
 /**
  * @swagger
@@ -16,6 +17,7 @@ const { protect, restrictTo } = require('../../middleware/auth');
 
 router.use(protect);
 router.use(restrictTo('admin', 'operator'));
+router.use(requireOperatorCompany);
 
 /**
  * @swagger

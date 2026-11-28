@@ -68,6 +68,12 @@ const seatSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Identifies a lock batch so a failed multi-seat request only rolls back its own writes.
+    lockToken: {
+      type: String,
+      default: null,
+      select: false,
+    },
     // Confirmed booking reference
     bookingId: {
       type: mongoose.Schema.Types.ObjectId,

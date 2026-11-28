@@ -4,6 +4,20 @@ const Seat = require('../seats/Seat.model');
 const Payment = require('../payments/Payment.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const {
+  getAuthenticatedBookingFilter,
+  assertCanReadBooking,
+} = require('../../utils/bookingAuthorization');
+const {
+  getOperatorTripPairs,
+  applyOperatorBookingScope,
+  assertOperatorOwnsTrip,
+} = require('../../utils/operatorAuthorization');
+const {
+  normalizeSeatNumbers,
+  claimSeatForBooking,
+  releaseBookingSeatClaims,
+} = require('../../utils/seatIntegrity');
 
 /**
  * @desc    Create a confirmed bus booking (Passenger Journey & Concurrency Check)
@@ -17,21 +31,34 @@ const createBooking = asyncHandler(async (req, res, next) => {
     boardingPoint,
     droppingPoint,
     contactDetails,
-    idempotencyKey,
+    idempotencyKey: requestedIdempotencyKey,
     paymentMethod = 'razorpay',
     razorpayPaymentId,
     razorpayOrderId,
   } = req.body;
+  let idempotencyKey = requestedIdempotencyKey;
+  if (idempotencyKey !== undefined && idempotencyKey !== null) {
+    if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim() || idempotencyKey.length > 128) {
+      return next(new AppError('Idempotency key must be a non-empty string of at most 128 characters.', 400));
+    }
+    idempotencyKey = idempotencyKey.trim();
+  }
 
   // 1. Idempotency Check (prevents duplicate submission on network retries)
   if (idempotencyKey) {
-    const existingBooking = await Booking.findOne({ idempotencyKey })
+    const existingBooking = await Booking.findOne({
+      idempotencyKey,
+      ...getAuthenticatedBookingFilter(req.user),
+    })
       .populate('tripId')
       .populate('busId')
       .populate('operatorId')
       .populate('routeId');
 
     if (existingBooking) {
+      if (existingBooking.bookingStatus !== 'confirmed') {
+        return next(new AppError('A booking request with this idempotency key is already being processed or has failed.', 409));
+      }
       return sendSuccess(res, 200, 'Existing booking returned (idempotent).', {
         booking: existingBooking,
       });
@@ -56,8 +83,20 @@ const createBooking = asyncHandler(async (req, res, next) => {
     return next(new AppError('This trip is not open for new bookings.', 400));
   }
 
-  const now = new Date();
-  const seatNumbers = passengers.map((p) => p.seatNumber.trim().toUpperCase());
+  if (req.user.role === 'operator') {
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  let seatNumbers;
+  try {
+    seatNumbers = normalizeSeatNumbers(passengers.map((passenger) => passenger?.seatNumber));
+  } catch (error) {
+    return next(error);
+  }
 
   // 3. Concurrency & Seat Integrity Check
   const seats = await Seat.find({
@@ -69,6 +108,7 @@ const createBooking = asyncHandler(async (req, res, next) => {
     return next(new AppError('One or more selected seats do not exist on this bus.', 400));
   }
 
+  const now = new Date();
   for (const s of seats) {
     if (s.status === 'booked') {
       return next(
@@ -82,9 +122,8 @@ const createBooking = asyncHandler(async (req, res, next) => {
     // If locked, must be locked by the CURRENT user and not expired
     if (
       s.status === 'locked' &&
-      s.lockedBy &&
-      s.lockedBy.toString() !== req.user._id.toString() &&
-      s.lockExpiresAt > now
+      s.lockExpiresAt > now &&
+      String(s.lockedBy) !== String(req.user._id)
     ) {
       return next(
         new AppError(
@@ -98,12 +137,13 @@ const createBooking = asyncHandler(async (req, res, next) => {
   // 4. Calculate Fares
   let totalBaseFare = 0;
   const enrichedPassengers = passengers.map((p) => {
-    const seatDoc = seats.find((s) => s.seatNumber === p.seatNumber.trim().toUpperCase());
+    const seatNumber = p.seatNumber.trim().toUpperCase();
+    const seatDoc = seats.find((s) => s.seatNumber === seatNumber);
     const fare = seatDoc ? seatDoc.fare : trip.fares.seater;
     totalBaseFare += fare;
 
     return {
-      seatNumber: p.seatNumber.trim().toUpperCase(),
+      seatNumber,
       deck: seatDoc?.deck || 'lower',
       seatType: seatDoc?.seatType || 'seater',
       name: p.name.trim(),
@@ -131,51 +171,115 @@ const createBooking = asyncHandler(async (req, res, next) => {
     return next(new AppError('This payment is already linked to a booking.', 409));
   }
 
-  // 5. Create Booking Record
-  const booking = await Booking.create({
-    userId: req.user._id,
-    tripId: trip._id,
-    operatorId: trip.operatorId,
-    busId: trip.busId,
-    routeId: trip.routeId,
-    passengers: enrichedPassengers,
-    totalSeats: passengers.length,
-    totalBaseFare,
-    gstAmount,
-    discountAmount,
-    totalAmount,
-    boardingPoint,
-    droppingPoint,
-    contactDetails,
-    bookingStatus: 'confirmed',
-    paymentStatus: 'paid',
-    idempotencyKey,
-  });
-
-  // 6. Atomically Update Seat Inventory to Booked
-  for (const p of enrichedPassengers) {
-    await Seat.findOneAndUpdate(
-      { tripId, seatNumber: p.seatNumber },
-      {
-        status: 'booked',
-        bookingId: booking._id,
-        lockedBy: null,
-        lockedAt: null,
-        lockExpiresAt: null,
-        passenger: { name: p.name, age: p.age, gender: p.gender },
+  // Persist a pending reservation first. The status becomes confirmed only
+  // after every seat is claimed and the trip counter/payment link are updated.
+  let booking;
+  try {
+    booking = await Booking.create({
+      userId: req.user._id,
+      tripId: trip._id,
+      operatorId: trip.operatorId,
+      busId: trip.busId,
+      routeId: trip.routeId,
+      passengers: enrichedPassengers,
+      totalSeats: passengers.length,
+      totalBaseFare,
+      gstAmount,
+      discountAmount,
+      totalAmount,
+      boardingPoint,
+      droppingPoint,
+      contactDetails,
+      bookingStatus: 'pending',
+      paymentStatus: 'pending',
+      idempotencyKey,
+    });
+  } catch (error) {
+    if (error.code === 11000 && idempotencyKey) {
+      const existingBooking = await Booking.findOne({ userId: req.user._id, idempotencyKey })
+        .populate('tripId')
+        .populate('busId')
+        .populate('operatorId')
+        .populate('routeId');
+      if (existingBooking?.bookingStatus === 'confirmed') {
+        return sendSuccess(res, 200, 'Existing booking returned (idempotent).', { booking: existingBooking });
       }
-    );
+      if (existingBooking) {
+        return next(new AppError('A booking request with this idempotency key is already being processed or has failed.', 409));
+      }
+      if (error.keyPattern?.idempotencyKey) {
+        return next(new AppError('This idempotency key is already in use.', 409));
+      }
+    }
+    throw error;
   }
 
-  // 7. Decrement Available Seats on Trip
-  trip.availableSeats = Math.max(0, trip.availableSeats - passengers.length);
-  await trip.save();
+  const claimedSeats = [];
+  let tripCounterUpdated = false;
+  try {
+    // Each write is conditional on the seat still being available, expired, or
+    // actively locked by this customer. A competing request can claim none of
+    // the same seats after this write succeeds.
+    for (const passenger of enrichedPassengers) {
+      const claimed = await claimSeatForBooking({
+        Seat,
+        tripId,
+        seatNumber: passenger.seatNumber,
+        userId: req.user._id,
+        bookingId: booking._id,
+        passenger: { name: passenger.name, age: passenger.age, gender: passenger.gender },
+        now,
+      });
+      if (!claimed) {
+        throw new AppError(`Seat ${passenger.seatNumber} is no longer available. Please choose another seat.`, 409);
+      }
+      claimedSeats.push(passenger.seatNumber);
+    }
 
-  // 8. Link the already verified payment; never create a second payment record.
-  verifiedPayment.bookingId = booking._id;
-  await verifiedPayment.save();
-  booking.paymentId = verifiedPayment._id;
-  await booking.save();
+    const updatedTrip = await Trip.findOneAndUpdate(
+      { _id: trip._id, status: 'scheduled', availableSeats: { $gte: passengers.length } },
+      { $inc: { availableSeats: -passengers.length } },
+      { new: true }
+    );
+    if (!updatedTrip) {
+      throw new AppError('Trip availability changed. Please refresh the seat layout and try again.', 409);
+    }
+    tripCounterUpdated = true;
+
+    // Link the already verified payment; never create a second payment record.
+    verifiedPayment.bookingId = booking._id;
+    await verifiedPayment.save();
+
+    booking.paymentId = verifiedPayment._id;
+    booking.paymentStatus = 'paid';
+    booking.bookingStatus = 'confirmed';
+    await booking.save();
+  } catch (error) {
+    const cleanup = [
+      releaseBookingSeatClaims({ Seat, tripId, bookingId: booking._id, seatNumbers: claimedSeats }),
+      ...(tripCounterUpdated
+        ? [Trip.updateOne({ _id: trip._id }, { $inc: { availableSeats: passengers.length } })]
+        : []),
+      Payment.updateOne(
+        { _id: verifiedPayment._id, bookingId: booking._id },
+        { $set: { bookingId: null } }
+      ),
+    ];
+    const cleanupResults = await Promise.allSettled(cleanup);
+    verifiedPayment.bookingId = null;
+    booking.bookingStatus = 'failed';
+    booking.paymentStatus = 'pending';
+    booking.paymentId = null;
+    try {
+      await booking.save();
+    } catch {
+      return next(new AppError('Booking finalization failed and requires support review.', 500));
+    }
+    if (cleanupResults.some((result) => result.status === 'rejected')) {
+      return next(new AppError('Booking finalization failed and requires support review.', 500));
+    }
+    return next(error);
+  }
 
   // 9. Log Material Audit Action
   await logAuditAction({
@@ -216,17 +320,7 @@ const getBookingById = asyncHandler(async (req, res, next) => {
     .populate('routeId')
     .populate('paymentId');
 
-  if (!booking) {
-    return next(new AppError('Booking not found.', 404));
-  }
-
-  // Passenger can only view their own booking; Admin/Operator can view all
-  if (
-    req.user.role === 'customer' &&
-    booking.userId.toString() !== req.user._id.toString()
-  ) {
-    return next(new AppError('You do not have access to view this booking.', 403));
-  }
+  await assertCanReadBooking(req.user, booking, req.operatorCompanyId);
 
   sendSuccess(res, 200, 'Booking retrieved successfully.', { booking });
 });
@@ -238,17 +332,41 @@ const getBookingById = asyncHandler(async (req, res, next) => {
  */
 const getBookingByPNR = asyncHandler(async (req, res, next) => {
   const booking = await Booking.findOne({ pnr: req.params.pnr.trim().toUpperCase() })
-    .populate('tripId')
-    .populate('busId')
-    .populate('operatorId')
-    .populate('routeId')
-    .populate('paymentId');
+    .select(
+      'pnr bookingStatus tripId busId operatorId routeId passengers.seatNumber passengers.deck passengers.seatType boardingPoint.pointName boardingPoint.time droppingPoint.pointName droppingPoint.time'
+    )
+    .populate('tripId', 'tripCode departureDate departureTime arrivalDate arrivalTime')
+    .populate('busId', 'name busNumber busType')
+    .populate('operatorId', 'name')
+    .populate('routeId', 'sourceCity sourceState destinationCity destinationState');
 
   if (!booking) {
     return next(new AppError(`No booking found with PNR ${req.params.pnr}.`, 404));
   }
 
-  sendSuccess(res, 200, 'Booking details retrieved by PNR.', { booking });
+  const asObject = (value) => value?.toObject ? value.toObject() : value;
+  const pick = (value, fields) => {
+    const object = asObject(value);
+    if (!object) return null;
+    return Object.fromEntries(fields
+      .filter((field) => object[field] !== undefined && object[field] !== null)
+      .map((field) => [field, object[field]]));
+  };
+  const publicBooking = {
+    pnr: booking.pnr,
+    bookingStatus: booking.bookingStatus,
+    tripId: pick(booking.tripId, ['tripCode', 'departureDate', 'departureTime', 'arrivalDate', 'arrivalTime']),
+    busId: pick(booking.busId, ['name', 'busNumber', 'busType']),
+    operatorId: pick(booking.operatorId, ['name']),
+    routeId: pick(booking.routeId, ['sourceCity', 'sourceState', 'destinationCity', 'destinationState']),
+    passengers: (booking.passengers || []).map((passenger) =>
+      pick(passenger, ['seatNumber', 'deck', 'seatType'])
+    ),
+    boardingPoint: pick(booking.boardingPoint, ['pointName', 'time']),
+    droppingPoint: pick(booking.droppingPoint, ['pointName', 'time']),
+  };
+
+  sendSuccess(res, 200, 'Booking details retrieved by PNR.', { booking: publicBooking });
 });
 
 /**
@@ -257,7 +375,7 @@ const getBookingByPNR = asyncHandler(async (req, res, next) => {
  * @access  Private (Customer)
  */
 const getMyBookings = asyncHandler(async (req, res) => {
-  const bookings = await Booking.find({ userId: req.user._id })
+  const bookings = await Booking.find(getAuthenticatedBookingFilter(req.user))
     .populate('tripId')
     .populate('busId', 'name busNumber busType amenities')
     .populate('operatorId', 'name contactPhone rating')
@@ -283,7 +401,8 @@ const getAllBookings = asyncHandler(async (req, res) => {
   const query = {};
 
   if (req.user.role === 'operator') {
-    query.operatorId = req.user.operatorId;
+    const pairs = await getOperatorTripPairs(req.operatorCompanyId);
+    applyOperatorBookingScope(query, pairs);
   } else if (req.query.operatorId) {
     query.operatorId = req.query.operatorId;
   }

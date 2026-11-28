@@ -6,6 +6,11 @@ const Seat = require('../seats/Seat.model');
 const Operator = require('../operators/Operator.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const { assertCanManageBooking } = require('../../utils/bookingAuthorization');
+const {
+  getOperatorTripPairs,
+  getOperatorBookingFilter,
+} = require('../../utils/operatorAuthorization');
 
 /**
  * Helper to compute refund according to operator policy and hours left
@@ -88,6 +93,12 @@ const estimateRefund = asyncHandler(async (req, res, next) => {
     return next(new AppError('Booking not found.', 404));
   }
 
+  try {
+    await assertCanManageBooking(req.user, booking, req.operatorCompanyId);
+  } catch (error) {
+    return next(error);
+  }
+
   if (booking.bookingStatus === 'cancelled') {
     return next(new AppError('This booking has already been cancelled.', 400));
   }
@@ -130,12 +141,10 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
     return next(new AppError('Booking not found.', 404));
   }
 
-  // Access check: Only booking owner or admin can cancel
-  if (
-    req.user.role === 'customer' &&
-    booking.userId.toString() !== req.user._id.toString()
-  ) {
-    return next(new AppError('You do not have permission to cancel this booking.', 403));
+  try {
+    await assertCanManageBooking(req.user, booking, req.operatorCompanyId);
+  } catch (error) {
+    return next(error);
   }
 
   const existingCancellation = await Cancellation.findOne({ bookingId: booking._id }).sort({ createdAt: -1 });
@@ -171,7 +180,7 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
     booking.totalAmount
   );
 
-  const payment = await Payment.findOne({ bookingId: booking._id });
+  const payment = await Payment.findOne({ bookingId: booking._id, userId: booking.userId });
   let refundTransactionId = null;
   if (refundAmount > 0) {
     if (!payment || payment.status !== 'captured') {
@@ -216,10 +225,12 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
   }
 
   // Release seats only after the simulated refund has succeeded.
-  await Seat.updateMany(
+  const releasedSeatsResult = await Seat.updateMany(
     {
       tripId: trip._id,
       seatNumber: { $in: seatNumbersToRelease },
+      status: 'booked',
+      bookingId: booking._id,
     },
     {
       status: 'available',
@@ -228,12 +239,23 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
       lockedBy: null,
       lockedAt: null,
       lockExpiresAt: null,
+      lockToken: null,
     }
   );
 
-  // 3. Increment Available Seats on Trip
-  trip.availableSeats = Math.min(trip.totalSeats, trip.availableSeats + seatNumbersToRelease.length);
-  await trip.save();
+  // Increment only seats actually released, using an atomic bounded update so
+  // concurrent booking/cancellation writes cannot lose counter changes.
+  const releasedSeatCount = releasedSeatsResult.modifiedCount ?? releasedSeatsResult.nModified ?? 0;
+  if (releasedSeatCount > 0) {
+    await Trip.updateOne(
+      {
+        _id: trip._id,
+        availableSeats: { $lte: trip.totalSeats - releasedSeatCount },
+      },
+      { $inc: { availableSeats: releasedSeatCount } }
+    );
+    trip.availableSeats = Math.min(trip.totalSeats, trip.availableSeats + releasedSeatCount);
+  }
 
   // Update booking financial state without changing the original total amount.
   booking.bookingStatus = 'cancelled';
@@ -299,7 +321,14 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
  * @access  Private
  */
 const getMyCancellations = asyncHandler(async (req, res) => {
-  const cancellations = await Cancellation.find({ userId: req.user._id })
+  let query = { userId: req.user._id };
+  if (req.user.role === 'operator') {
+    const pairs = await getOperatorTripPairs(req.operatorCompanyId);
+    const bookings = await Booking.find(getOperatorBookingFilter(pairs)).select('_id');
+    query = { bookingId: { $in: bookings.map((booking) => booking._id) } };
+  }
+
+  const cancellations = await Cancellation.find(query)
     .populate('operatorId', 'name')
     .populate('tripId', 'departureDate departureTime')
     .sort({ cancellationDate: -1 });

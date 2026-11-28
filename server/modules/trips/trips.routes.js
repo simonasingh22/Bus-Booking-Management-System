@@ -8,6 +8,7 @@ const {
   cancelTrip,
 } = require('./trips.controller');
 const { protect, restrictTo, optionalAuth } = require('../../middleware/auth');
+const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
 
 /**
  * @swagger
@@ -64,6 +65,7 @@ router.get('/:id', optionalAuth, getTripById);
 
 // Protected routes below
 router.use(protect);
+router.use(requireOperatorCompany);
 
 /**
  * @swagger

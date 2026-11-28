@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Bus, Clock, ShieldCheck, User, Mail, Phone, CreditCard, AlertCircle, CheckCircle2, Zap } from 'lucide-react';
 import Navbar from '../../components/layout/Navbar';
@@ -15,6 +15,7 @@ export default function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [paymentMode, setPaymentMode] = useState('simulation'); // 'razorpay' | 'simulation'
   const [error, setError] = useState('');
+  const paymentAttemptRef = useRef(null);
 
   // Passenger entries state
   const [passengers, setPassengers] = useState([]);
@@ -133,7 +134,19 @@ export default function CheckoutPage() {
     setSubmitting(true);
 
     try {
-      const idempotencyKey = `idemp_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      const storedAttempt = paymentAttemptRef.current || (() => {
+        try {
+          return JSON.parse(sessionStorage.getItem('bb_payment_attempt') || 'null');
+        } catch {
+          return null;
+        }
+      })();
+      const gateway = paymentMode === 'razorpay' ? 'razorpay' : 'test_simulation';
+      const idempotencyKey = storedAttempt?.gateway === gateway && storedAttempt?.key
+        ? storedAttempt.key
+        : window.crypto.randomUUID();
+      paymentAttemptRef.current = { gateway, key: idempotencyKey };
+      sessionStorage.setItem('bb_payment_attempt', JSON.stringify(paymentAttemptRef.current));
       const totalAmount =
         checkoutData.selectedSeats.reduce((acc, s) => acc + s.fare, 0) +
         Math.round(checkoutData.selectedSeats.reduce((acc, s) => acc + s.fare, 0) * 0.05);
@@ -142,21 +155,27 @@ export default function CheckoutPage() {
       const orderRes = await api.post('/payments/create-order', {
         amount: totalAmount,
         currency: 'INR',
+        gateway,
+        idempotencyKey,
       });
 
       const orderData = orderRes.data?.data;
-      const orderId = orderData?.orderId || `order_test_${Date.now()}`;
-      const razorpayKey = orderData?.keyId || import.meta.env.VITE_RAZORPAY_KEY_ID;
+      const orderId = orderData?.orderId;
+      if (!orderId || orderData.gateway !== gateway) {
+        throw new Error('Payment order could not be confirmed. Please retry.');
+      }
 
       // Handle standard Razorpay modal if chosen and key available
-      if (
-        paymentMode === 'razorpay' &&
-        razorpayKey &&
-        razorpayKey !== 'rzp_test_placeholder'
-      ) {
+      if (gateway === 'razorpay') {
+        const razorpayKey = orderData.keyId;
+        if (!razorpayKey?.startsWith('rzp_test_') || razorpayKey === 'rzp_test_placeholder') {
+          throw new Error('Razorpay test checkout is not configured.');
+        }
         const loaded = await loadRazorpayScript();
-        if (loaded && window.Razorpay) {
-          const options = {
+        if (!loaded || !window.Razorpay) {
+          throw new Error('Razorpay Checkout could not be loaded. Please retry.');
+        }
+        const options = {
             key: razorpayKey,
             amount: orderData.amount,
             currency: 'INR',
@@ -177,29 +196,30 @@ export default function CheckoutPage() {
               contact: contactPhone,
             },
             theme: { color: '#2d6a4f' },
-          };
+        };
 
-          const rzp = new window.Razorpay(options);
-          rzp.open();
+        const rzp = new window.Razorpay(options);
+        rzp.on('payment.failed', () => {
+          setError('Razorpay did not complete this payment. You can retry checkout.');
           setSubmitting(false);
-          return;
-        }
+        });
+        rzp.open();
+        setSubmitting(false);
+        return;
       }
 
-      // Default: Instant Test Simulation
-      const simulatedPaymentId = `pay_sim_${Date.now()}`;
-      await api.post('/payments/verify', {
-        razorpayOrderId: orderId,
-        razorpayPaymentId: simulatedPaymentId,
-        isSimulation: true,
-      });
-
+      // Explicit local test simulation; it is never used as a Razorpay fallback.
+      const simulatedPaymentId = `pay_sim_${window.crypto.randomUUID()}`;
       await completeBooking({
         razorpayOrderId: orderId,
         razorpayPaymentId: simulatedPaymentId,
         idempotencyKey,
       });
     } catch (err) {
+      if (err.response?.status === 502) {
+        sessionStorage.removeItem('bb_payment_attempt');
+        paymentAttemptRef.current = null;
+      }
       setError(
         err.response?.data?.message ||
           'Payment verification / booking failed. Please try again.'
@@ -237,6 +257,8 @@ export default function CheckoutPage() {
       if (res.data?.success) {
         const booking = res.data.data.booking;
         sessionStorage.removeItem('bb_checkout_session');
+        sessionStorage.removeItem('bb_payment_attempt');
+        paymentAttemptRef.current = null;
         navigate(`/booking/confirmation/${booking._id}`);
       }
     } catch (err) {

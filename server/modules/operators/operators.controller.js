@@ -2,6 +2,10 @@ const Operator = require('./Operator.model');
 const Bus = require('../buses/Bus.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const {
+  sameId,
+  getActiveOperatorCompanyId,
+} = require('../../utils/operatorAuthorization');
 
 /**
  * @desc    Get all bus operators with search, filter, and pagination
@@ -14,6 +18,10 @@ const getAllOperators = asyncHandler(async (req, res) => {
   const skip = (page - 1) * limit;
 
   const query = {};
+
+  if (req.user?.role === 'operator') {
+    query._id = await getActiveOperatorCompanyId(req.user);
+  }
 
   // By default, public only sees active operators unless admin specifies isActive filter
   if (req.query.isActive !== undefined) {
@@ -49,6 +57,9 @@ const getAllOperators = asyncHandler(async (req, res) => {
  * @access  Public
  */
 const getOperatorById = asyncHandler(async (req, res, next) => {
+  if (req.user?.role === 'operator' && !sameId(req.user.operatorId, req.params.id)) {
+    return next(new AppError('Operator not found.', 404));
+  }
   const operator = await Operator.findById(req.params.id);
   if (!operator) {
     return next(new AppError('Operator not found.', 404));
@@ -111,7 +122,7 @@ const updateOperator = asyncHandler(async (req, res, next) => {
   // Check authorization: Admin can update any operator; Operator can only update their own
   if (
     req.user.role === 'operator' &&
-    (!req.user.operatorId || req.user.operatorId.toString() !== req.params.id)
+    (!req.operatorCompanyId || !sameId(req.operatorCompanyId, req.params.id))
   ) {
     return next(new AppError('You can only update your own operator profile.', 403));
   }

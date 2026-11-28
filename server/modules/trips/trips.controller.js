@@ -5,6 +5,12 @@ const Operator = require('../operators/Operator.model');
 const Seat = require('../seats/Seat.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const {
+  getActiveOperatorCompanyId,
+  assertOperatorOwnsTrip,
+  getOperatorTripPairs,
+  applyOperatorTripScope,
+} = require('../../utils/operatorAuthorization');
 
 /**
  * @desc    Search and filter trips (Public Passenger Journey)
@@ -75,9 +81,12 @@ const searchTrips = asyncHandler(async (req, res) => {
   }
 
   // Role scoping: If operator is requesting their trips list
-  if (req.user && req.user.role === 'operator' && !sourceCity && !destinationCity) {
-    tripQuery.operatorId = req.user.operatorId;
-    delete tripQuery.status; // Operators can see completed/cancelled trips
+  if (req.user?.role === 'operator') {
+    const operatorId = await getActiveOperatorCompanyId(req.user);
+    const pairs = await getOperatorTripPairs(operatorId);
+    tripQuery.operatorId = operatorId;
+    applyOperatorTripScope(tripQuery, pairs.map((pair) => pair.tripId));
+    delete tripQuery.status; // Operators can see their completed/cancelled trips
   }
 
   // Sort Options
@@ -165,7 +174,7 @@ const createTrip = asyncHandler(async (req, res, next) => {
     if (!req.user.operatorId) {
       return next(new AppError('Your account is not linked to an active operator.', 400));
     }
-    operatorId = req.user.operatorId;
+    operatorId = req.operatorCompanyId;
   } else if (!operatorId) {
     return next(new AppError('Please specify operatorId.', 400));
   }
@@ -279,11 +288,12 @@ const updateTripStatus = asyncHandler(async (req, res, next) => {
     return next(new AppError('Trip not found.', 404));
   }
 
-  if (
-    req.user.role === 'operator' &&
-    (!req.user.operatorId || req.user.operatorId.toString() !== trip.operatorId.toString())
-  ) {
-    return next(new AppError('You do not have permission to manage this trip.', 403));
+  if (req.user.role === 'operator') {
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   trip.status = status;
@@ -311,11 +321,12 @@ const cancelTrip = asyncHandler(async (req, res, next) => {
     return next(new AppError('Trip not found.', 404));
   }
 
-  if (
-    req.user.role === 'operator' &&
-    (!req.user.operatorId || req.user.operatorId.toString() !== trip.operatorId.toString())
-  ) {
-    return next(new AppError('You do not have permission to cancel this trip.', 403));
+  if (req.user.role === 'operator') {
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   trip.status = 'cancelled';
@@ -324,7 +335,7 @@ const cancelTrip = asyncHandler(async (req, res, next) => {
   // Release any temporary locked seats
   await Seat.updateMany(
     { tripId: trip._id, status: 'locked' },
-    { status: 'available', lockedBy: null, lockExpiresAt: null }
+    { status: 'available', lockedBy: null, lockedAt: null, lockExpiresAt: null, lockToken: null }
   );
 
   await logAuditAction({

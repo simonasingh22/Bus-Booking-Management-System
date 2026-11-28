@@ -4,6 +4,10 @@ const Trip = require('../trips/Trip.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { generateSeatTemplate } = require('../../utils/seatLayoutGenerator');
 const { logAuditAction } = require('../../middleware/audit');
+const {
+  getActiveOperatorCompanyId,
+  assertOperatorOwnsBus,
+} = require('../../utils/operatorAuthorization');
 
 /**
  * @desc    Get buses with filter, search, pagination, and role-based scoping
@@ -19,13 +23,7 @@ const getAllBuses = asyncHandler(async (req, res) => {
 
   // Role scoping: Operators can ONLY view their own fleet
   if (req.user && req.user.role === 'operator') {
-    if (!req.user.operatorId) {
-      return sendSuccess(res, 200, 'No buses found for this operator account.', {
-        buses: [],
-        pagination: { total: 0, page, limit, pages: 0 },
-      });
-    }
-    query.operatorId = req.user.operatorId;
+    query.operatorId = await getActiveOperatorCompanyId(req.user);
   } else if (req.query.operatorId) {
     query.operatorId = req.query.operatorId;
   }
@@ -75,12 +73,12 @@ const getBusById = asyncHandler(async (req, res, next) => {
   }
 
   // Operator isolation
-  if (
-    req.user &&
-    req.user.role === 'operator' &&
-    req.user.operatorId?.toString() !== bus.operatorId._id.toString()
-  ) {
-    return next(new AppError('You do not have access to this bus.', 403));
+  if (req.user?.role === 'operator') {
+    try {
+      assertOperatorOwnsBus(await getActiveOperatorCompanyId(req.user), bus);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   sendSuccess(res, 200, 'Bus details retrieved.', { bus });
@@ -117,7 +115,7 @@ const createBus = asyncHandler(async (req, res, next) => {
         new AppError('Your account is not linked to an active operator profile.', 400)
       );
     }
-    operatorId = req.user.operatorId;
+    operatorId = req.operatorCompanyId;
   } else if (!operatorId) {
     return next(new AppError('Please specify the operatorId for this bus.', 400));
   }
@@ -183,11 +181,12 @@ const updateBus = asyncHandler(async (req, res, next) => {
   }
 
   // Check operator ownership
-  if (
-    req.user.role === 'operator' &&
-    (!req.user.operatorId || req.user.operatorId.toString() !== bus.operatorId.toString())
-  ) {
-    return next(new AppError('You do not have permission to modify this bus.', 403));
+  if (req.user.role === 'operator') {
+    try {
+      assertOperatorOwnsBus(req.operatorCompanyId, bus);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   const allowedUpdates = ['name', 'status', 'amenities', 'layoutType', 'seatTemplate'];
@@ -244,11 +243,12 @@ const deleteBus = asyncHandler(async (req, res, next) => {
     return next(new AppError('Bus not found.', 404));
   }
 
-  if (
-    req.user.role === 'operator' &&
-    (!req.user.operatorId || req.user.operatorId.toString() !== bus.operatorId.toString())
-  ) {
-    return next(new AppError('You do not have permission to delete this bus.', 403));
+  if (req.user.role === 'operator') {
+    try {
+      assertOperatorOwnsBus(req.operatorCompanyId, bus);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   // Prevent deletion if bus is in upcoming scheduled trips

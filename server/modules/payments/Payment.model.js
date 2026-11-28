@@ -18,6 +18,22 @@ const paymentSchema = new mongoose.Schema(
       required: [true, 'User reference is required'],
       index: true,
     },
+    idempotencyKey: {
+      type: String,
+      trim: true,
+      maxlength: 128,
+      select: false,
+    },
+    receipt: {
+      type: String,
+      maxlength: 40,
+    },
+    orderCreationStatus: {
+      type: String,
+      enum: ['creating', 'ready', 'failed'],
+      default: 'ready',
+      index: true,
+    },
     amount: {
       type: Number,
       required: [true, 'Payment amount is required'],
@@ -34,13 +50,13 @@ const paymentSchema = new mongoose.Schema(
     },
     razorpayOrderId: {
       type: String,
+      unique: true,
       sparse: true,
-      index: true,
     },
     razorpayPaymentId: {
       type: String,
+      unique: true,
       sparse: true,
-      index: true,
     },
     razorpaySignature: {
       type: String,
@@ -76,7 +92,12 @@ const paymentSchema = new mongoose.Schema(
 
 // ─── Indexes ─────────────────────────────────────────────────────
 paymentSchema.index({ bookingId: 1 });
-paymentSchema.index({ razorpayOrderId: 1 });
-paymentSchema.index({ razorpayPaymentId: 1 });
+paymentSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: 'string' } },
+  }
+);
 
 module.exports = mongoose.model('Payment', paymentSchema);

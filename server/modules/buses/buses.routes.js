@@ -8,6 +8,7 @@ const {
   deleteBus,
 } = require('./buses.controller');
 const { protect, restrictTo, optionalAuth } = require('../../middleware/auth');
+const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
 
 /**
  * @swagger
@@ -60,6 +61,7 @@ router.get('/:id', optionalAuth, getBusById);
 // Protected routes below
 router.use(protect);
 router.use(restrictTo('admin', 'operator'));
+router.use(requireOperatorCompany);
 
 /**
  * @swagger
