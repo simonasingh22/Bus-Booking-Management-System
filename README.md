@@ -79,7 +79,7 @@ Client starts at: `http://localhost:5173`
 
 ### 4. Tests and quality checks
 
-Run the backend test suite from `server/`:
+Run the backend test suite from `server/`. The runner executes each built-in Node test file in an isolated worker thread and reports each file's test results:
 
 ```bash
 npm test
