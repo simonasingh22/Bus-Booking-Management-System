@@ -2,6 +2,7 @@ const Route = require('./Route.model');
 const Trip = require('../trips/Trip.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const { parsePagination, literalRegex, parseOptionalBoolean } = require('../../utils/queryValidation');
 
 /**
  * @desc    Get all routes with search and city filter
@@ -9,29 +10,29 @@ const { logAuditAction } = require('../../middleware/audit');
  * @access  Public
  */
 const getAllRoutes = asyncHandler(async (req, res) => {
-  const page = parseInt(req.query.page, 10) || 1;
-  const limit = parseInt(req.query.limit, 10) || 20;
-  const skip = (page - 1) * limit;
+  const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
 
   const query = {};
 
   if (req.query.isActive !== undefined) {
-    query.isActive = req.query.isActive === 'true';
+    query.isActive = parseOptionalBoolean(req.query.isActive, 'isActive');
   } else if (!req.user || req.user.role === 'customer') {
     query.isActive = true;
   }
 
   if (req.query.sourceCity) {
-    query.sourceCity = new RegExp(`^${req.query.sourceCity.trim()}$`, 'i');
+    const sourceCity = literalRegex(req.query.sourceCity, { field: 'sourceCity', maxLength: 80, exact: true });
+    if (sourceCity) query.sourceCity = sourceCity;
   }
 
   if (req.query.destinationCity) {
-    query.destinationCity = new RegExp(`^${req.query.destinationCity.trim()}$`, 'i');
+    const destinationCity = literalRegex(req.query.destinationCity, { field: 'destinationCity', maxLength: 80, exact: true });
+    if (destinationCity) query.destinationCity = destinationCity;
   }
 
   if (req.query.search) {
-    const searchRegex = new RegExp(req.query.search, 'i');
-    query.$or = [{ sourceCity: searchRegex }, { destinationCity: searchRegex }];
+    const searchRegex = literalRegex(req.query.search);
+    if (searchRegex) query.$or = [{ sourceCity: searchRegex }, { destinationCity: searchRegex }];
   }
 
   const [routes, total] = await Promise.all([

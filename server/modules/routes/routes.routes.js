@@ -23,6 +23,7 @@ const { protect, restrictTo, optionalAuth } = require('../../middleware/auth');
  *   get:
  *     summary: Get unique list of origin and destination cities
  *     tags: [Routes]
+ *     security: []
  *     responses:
  *       200:
  *         description: List of source and destination cities
@@ -35,6 +36,7 @@ router.get('/cities', getDistinctCities);
  *   get:
  *     summary: List routes with search and city filter
  *     tags: [Routes]
+ *     security: []
  *     parameters:
  *       - in: query
  *         name: sourceCity
@@ -56,6 +58,7 @@ router.get('/', optionalAuth, getAllRoutes);
  *   get:
  *     summary: Get route details by ID with intermediate stops
  *     tags: [Routes]
+ *     security: []
  *     parameters:
  *       - in: path
  *         name: id

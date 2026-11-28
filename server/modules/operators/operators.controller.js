@@ -2,6 +2,7 @@ const Operator = require('./Operator.model');
 const Bus = require('../buses/Bus.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const { parsePagination, literalRegex, parseOptionalBoolean } = require('../../utils/queryValidation');
 const {
   sameId,
   getActiveOperatorCompanyId,
@@ -13,9 +14,7 @@ const {
  * @access  Public
  */
 const getAllOperators = asyncHandler(async (req, res) => {
-  const page = parseInt(req.query.page, 10) || 1;
-  const limit = parseInt(req.query.limit, 10) || 10;
-  const skip = (page - 1) * limit;
+  const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 10 });
 
   const query = {};
 
@@ -25,18 +24,23 @@ const getAllOperators = asyncHandler(async (req, res) => {
 
   // By default, public only sees active operators unless admin specifies isActive filter
   if (req.query.isActive !== undefined) {
-    query.isActive = req.query.isActive === 'true';
+    query.isActive = parseOptionalBoolean(req.query.isActive, 'isActive');
   } else if (!req.user || req.user.role !== 'admin') {
     query.isActive = true;
   }
 
   if (req.query.search) {
-    const searchRegex = new RegExp(req.query.search, 'i');
-    query.$or = [{ name: searchRegex }, { 'address.city': searchRegex }, { licenseNumber: searchRegex }];
+    const searchRegex = literalRegex(req.query.search);
+    if (searchRegex) query.$or = [{ name: searchRegex }, { 'address.city': searchRegex }, { licenseNumber: searchRegex }];
+  }
+
+  const operatorQuery = Operator.find(query);
+  if (req.user?.role !== 'admin') {
+    operatorQuery.select('name contactEmail contactPhone logo rating totalRatings isActive cancellationPolicy');
   }
 
   const [operators, total] = await Promise.all([
-    Operator.find(query).sort({ rating: -1, name: 1 }).skip(skip).limit(limit),
+    operatorQuery.sort({ rating: -1, name: 1 }).skip(skip).limit(limit),
     Operator.countDocuments(query),
   ]);
 
@@ -60,7 +64,11 @@ const getOperatorById = asyncHandler(async (req, res, next) => {
   if (req.user?.role === 'operator' && !sameId(req.user.operatorId, req.params.id)) {
     return next(new AppError('Operator not found.', 404));
   }
-  const operator = await Operator.findById(req.params.id);
+  const operatorQuery = Operator.findById(req.params.id);
+  if (req.user?.role !== 'admin') {
+    operatorQuery.select('name contactEmail contactPhone logo rating totalRatings isActive cancellationPolicy');
+  }
+  const operator = await operatorQuery;
   if (!operator) {
     return next(new AppError('Operator not found.', 404));
   }

@@ -24,6 +24,7 @@ const { requireOperatorCompany } = require('../../middleware/operatorAuthorizati
  *   get:
  *     summary: Look up ticket details by unique PNR
  *     tags: [Bookings]
+ *     security: []
  *     parameters:
  *       - in: path
  *         name: pnr

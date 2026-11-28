@@ -3,6 +3,7 @@ const User = require('./User.model');
 const Operator = require('../operators/Operator.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const { parsePagination, literalRegex, parseOptionalBoolean } = require('../../utils/queryValidation');
 
 /**
  * @desc    Get user profile
@@ -10,7 +11,10 @@ const { logAuditAction } = require('../../middleware/audit');
  * @access  Private
  */
 const getProfile = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id).populate('operatorId');
+  const user = await User.findById(req.user._id).populate(
+    'operatorId',
+    'name contactEmail contactPhone logo rating totalRatings isActive cancellationPolicy'
+  );
   sendSuccess(res, 200, 'Profile retrieved.', { user });
 });
 
@@ -43,23 +47,24 @@ const updateProfile = asyncHandler(async (req, res, next) => {
  * @access  Private (Admin)
  */
 const getAllUsers = asyncHandler(async (req, res) => {
-  const page = parseInt(req.query.page, 10) || 1;
-  const limit = parseInt(req.query.limit, 10) || 10;
-  const skip = (page - 1) * limit;
+  const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 10 });
 
   const query = {};
 
   if (req.query.role) {
+    if (typeof req.query.role !== 'string' || !User.schema.path('role').enumValues.includes(req.query.role)) {
+      throw new AppError('role is not supported.', 400);
+    }
     query.role = req.query.role;
   }
 
   if (req.query.search) {
-    const searchRegex = new RegExp(req.query.search, 'i');
-    query.$or = [{ name: searchRegex }, { email: searchRegex }, { phone: searchRegex }];
+    const searchRegex = literalRegex(req.query.search);
+    if (searchRegex) query.$or = [{ name: searchRegex }, { email: searchRegex }, { phone: searchRegex }];
   }
 
   if (req.query.isActive !== undefined) {
-    query.isActive = req.query.isActive === 'true';
+    query.isActive = parseOptionalBoolean(req.query.isActive, 'isActive');
   }
 
   const [users, total] = await Promise.all([
@@ -88,7 +93,7 @@ const getAllUsers = asyncHandler(async (req, res) => {
  * @access  Private (Admin)
  */
 const getUserById = asyncHandler(async (req, res, next) => {
-  const user = await User.findById(req.params.id).populate('operatorId');
+  const user = await User.findById(req.params.id).populate('operatorId', 'name');
   if (!user) {
     return next(new AppError('User not found.', 404));
   }
@@ -102,13 +107,13 @@ const getUserById = asyncHandler(async (req, res, next) => {
  */
 const updateUserStatus = asyncHandler(async (req, res, next) => {
   const { isActive } = req.body;
-  if (isActive === undefined) {
+  if (typeof isActive !== 'boolean') {
     return next(new AppError('Please provide isActive boolean status.', 400));
   }
 
   const user = await User.findByIdAndUpdate(
     req.params.id,
-    { isActive: Boolean(isActive) },
+    { isActive },
     { new: true }
   );
 

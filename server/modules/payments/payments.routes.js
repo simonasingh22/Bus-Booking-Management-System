@@ -7,6 +7,7 @@ const {
 } = require('./payments.controller');
 const { protect } = require('../../middleware/auth');
 const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
+const { paymentLimiter } = require('../../middleware/sensitiveRateLimit');
 
 /**
  * @swagger
@@ -45,7 +46,7 @@ router.use(requireOperatorCompany);
  *       201:
  *         description: Razorpay order created
  */
-router.post('/create-order', createOrder);
+router.post('/create-order', paymentLimiter, createOrder);
 
 /**
  * @swagger
@@ -68,7 +69,7 @@ router.post('/create-order', createOrder);
  *       400:
  *         description: Invalid signature
  */
-router.post('/verify', verifyPayment);
+router.post('/verify', paymentLimiter, verifyPayment);
 
 /**
  * @swagger
@@ -88,6 +89,6 @@ router.post('/verify', verifyPayment);
  *       200:
  *         description: Payment record details
  */
-router.get('/:id', getPaymentById);
+router.get('/:id', paymentLimiter, getPaymentById);
 
 module.exports = router;

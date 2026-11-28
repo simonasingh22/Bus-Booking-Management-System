@@ -7,6 +7,7 @@ const {
 } = require('./seats.controller');
 const { protect } = require('../../middleware/auth');
 const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
+const { seatMutationLimiter } = require('../../middleware/sensitiveRateLimit');
 
 /**
  * @swagger
@@ -21,6 +22,7 @@ const { requireOperatorCompany } = require('../../middleware/operatorAuthorizati
  *   get:
  *     summary: Get live seat layout and booking availability for a trip
  *     tags: [Seats]
+ *     security: []
  *     parameters:
  *       - in: path
  *         name: tripId
@@ -67,7 +69,7 @@ router.use(requireOperatorCompany);
  *       409:
  *         description: Concurrency conflict - seat already locked or booked
  */
-router.post('/lock', lockSeats);
+router.post('/lock', seatMutationLimiter, lockSeats);
 
 /**
  * @swagger
@@ -81,6 +83,6 @@ router.post('/lock', lockSeats);
  *       200:
  *         description: Seats released
  */
-router.post('/release', releaseSeats);
+router.post('/release', seatMutationLimiter, releaseSeats);
 
 module.exports = router;

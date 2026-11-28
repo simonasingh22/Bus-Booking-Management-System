@@ -23,6 +23,7 @@ const { requireOperatorCompany } = require('../../middleware/operatorAuthorizati
  *   get:
  *     summary: Get all active bus operators
  *     tags: [Operators]
+ *     security: []
  *     parameters:
  *       - in: query
  *         name: search
@@ -44,6 +45,7 @@ router.get('/', optionalAuth, getAllOperators);
  *   get:
  *     summary: Get operator details and active bus count
  *     tags: [Operators]
+ *     security: []
  *     parameters:
  *       - in: path
  *         name: id

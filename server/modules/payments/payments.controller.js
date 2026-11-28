@@ -536,7 +536,29 @@ const getPaymentById = asyncHandler(async (req, res, next) => {
     return;
   }
 
-  sendSuccess(res, 200, 'Payment details retrieved.', { payment });
+  const paymentRecord = payment.toObject ? payment.toObject() : payment;
+  const populatedBooking = paymentRecord.bookingId;
+  const populatedUser = paymentRecord.userId;
+  sendSuccess(res, 200, 'Payment details retrieved.', {
+    payment: {
+      _id: paymentRecord._id,
+      bookingId: populatedBooking && typeof populatedBooking === 'object'
+        ? { _id: populatedBooking._id, pnr: populatedBooking.pnr, totalAmount: populatedBooking.totalAmount }
+        : populatedBooking,
+      userId: populatedUser && typeof populatedUser === 'object'
+        ? { _id: populatedUser._id, name: populatedUser.name, email: populatedUser.email }
+        : populatedUser,
+      amount: paymentRecord.amount,
+      currency: paymentRecord.currency,
+      gateway: paymentRecord.gateway,
+      razorpayOrderId: paymentRecord.razorpayOrderId,
+      razorpayPaymentId: paymentRecord.razorpayPaymentId,
+      status: paymentRecord.status,
+      refund: paymentRecord.refund,
+      createdAt: paymentRecord.createdAt,
+      updatedAt: paymentRecord.updatedAt,
+    },
+  });
 });
 
 module.exports = {

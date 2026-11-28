@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Trip = require('./Trip.model');
 const Route = require('../routes/Route.model');
 const Bus = require('../buses/Bus.model');
@@ -5,6 +6,11 @@ const Operator = require('../operators/Operator.model');
 const Seat = require('../seats/Seat.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const {
+  parsePagination,
+  literalRegex,
+  parseOptionalNumber,
+} = require('../../utils/queryValidation');
 const {
   getActiveOperatorCompanyId,
   assertOperatorOwnsTrip,
@@ -27,9 +33,8 @@ const searchTrips = asyncHandler(async (req, res) => {
     minFare,
     maxFare,
     sortBy,
-    page = 1,
-    limit = 20,
   } = req.query;
+  const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
 
   const tripQuery = {
     status: { $in: ['scheduled', 'boarding'] },
@@ -39,10 +44,12 @@ const searchTrips = asyncHandler(async (req, res) => {
   if (sourceCity || destinationCity) {
     const routeQuery = { isActive: true };
     if (sourceCity) {
-      routeQuery.sourceCity = new RegExp(`^${sourceCity.trim()}$`, 'i');
+      const sourceCityRegex = literalRegex(sourceCity, { field: 'sourceCity', maxLength: 80, exact: true });
+      if (sourceCityRegex) routeQuery.sourceCity = sourceCityRegex;
     }
     if (destinationCity) {
-      routeQuery.destinationCity = new RegExp(`^${destinationCity.trim()}$`, 'i');
+      const destinationCityRegex = literalRegex(destinationCity, { field: 'destinationCity', maxLength: 80, exact: true });
+      if (destinationCityRegex) routeQuery.destinationCity = destinationCityRegex;
     }
 
     const matchingRoutes = await Route.find(routeQuery).select('_id');
@@ -52,7 +59,13 @@ const searchTrips = asyncHandler(async (req, res) => {
 
   // 2. Filter by Departure Date
   if (departureDate) {
+    if (typeof departureDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(departureDate)) {
+      throw new AppError('departureDate must use YYYY-MM-DD format.', 400);
+    }
     const startOfDay = new Date(departureDate);
+    if (Number.isNaN(startOfDay.getTime()) || startOfDay.toISOString().slice(0, 10) !== departureDate) {
+      throw new AppError('departureDate must be a valid calendar date.', 400);
+    }
     startOfDay.setUTCHours(0, 0, 0, 0);
 
     const endOfDay = new Date(departureDate);
@@ -63,21 +76,32 @@ const searchTrips = asyncHandler(async (req, res) => {
 
   // 3. Filter by Operator
   if (operatorId) {
+    if (!mongoose.isValidObjectId(operatorId)) {
+      throw new AppError('operatorId must be a valid identifier.', 400);
+    }
     tripQuery.operatorId = operatorId;
   }
 
   // 4. Filter by Bus Type
   if (busType) {
+    if (typeof busType !== 'string' || !Bus.schema.path('busType').enumValues.includes(busType)) {
+      throw new AppError('busType is not supported.', 400);
+    }
     const matchingBuses = await Bus.find({ busType, status: 'active' }).select('_id');
     const busIds = matchingBuses.map((b) => b._id);
     tripQuery.busId = { $in: busIds };
   }
 
   // 5. Filter by Fares
-  if (minFare || maxFare) {
+  const parsedMinFare = parseOptionalNumber(minFare, { field: 'minFare' });
+  const parsedMaxFare = parseOptionalNumber(maxFare, { field: 'maxFare' });
+  if (parsedMinFare !== undefined && parsedMaxFare !== undefined && parsedMinFare > parsedMaxFare) {
+    throw new AppError('minFare cannot be greater than maxFare.', 400);
+  }
+  if (parsedMinFare !== undefined || parsedMaxFare !== undefined) {
     tripQuery['fares.seater'] = {};
-    if (minFare) tripQuery['fares.seater'].$gte = Number(minFare);
-    if (maxFare) tripQuery['fares.seater'].$lte = Number(maxFare);
+    if (parsedMinFare !== undefined) tripQuery['fares.seater'].$gte = parsedMinFare;
+    if (parsedMaxFare !== undefined) tripQuery['fares.seater'].$lte = parsedMaxFare;
   }
 
   // Role scoping: If operator is requesting their trips list
@@ -97,9 +121,9 @@ const searchTrips = asyncHandler(async (req, res) => {
     sortOption = { 'fares.seater': -1 };
   } else if (sortBy === 'departure_desc') {
     sortOption = { departureTime: -1 };
+  } else if (sortBy !== undefined && sortBy !== 'departure_asc') {
+    throw new AppError('sortBy is not supported.', 400);
   }
-
-  const skip = (parseInt(page, 10) - 1) * parseInt(limit, 10);
 
   const [trips, total] = await Promise.all([
     Trip.find(tripQuery)
@@ -108,7 +132,7 @@ const searchTrips = asyncHandler(async (req, res) => {
       .populate('operatorId', 'name rating totalRatings logo cancellationPolicy')
       .sort(sortOption)
       .skip(skip)
-      .limit(parseInt(limit, 10)),
+      .limit(limit),
     Trip.countDocuments(tripQuery),
   ]);
 
@@ -116,9 +140,9 @@ const searchTrips = asyncHandler(async (req, res) => {
     trips,
     pagination: {
       total,
-      page: parseInt(page, 10),
-      limit: parseInt(limit, 10),
-      pages: Math.ceil(total / parseInt(limit, 10)),
+      page,
+      limit,
+      pages: Math.ceil(total / limit),
     },
   });
 });
@@ -130,9 +154,9 @@ const searchTrips = asyncHandler(async (req, res) => {
  */
 const getTripById = asyncHandler(async (req, res, next) => {
   const trip = await Trip.findById(req.params.id)
-    .populate('routeId')
-    .populate('busId')
-    .populate('operatorId');
+    .populate('routeId', 'sourceCity sourceState destinationCity destinationState stops distanceKm estimatedDurationMinutes')
+    .populate('busId', 'name busNumber busType amenities totalSeats layoutType deckType')
+    .populate('operatorId', 'name rating totalRatings logo cancellationPolicy');
 
   if (!trip) {
     return next(new AppError('Trip not found.', 404));

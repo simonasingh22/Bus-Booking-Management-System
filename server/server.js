@@ -38,11 +38,12 @@ const app = express();
 connectDB();
 
 // ─── Security & Utility Middleware ───────────────────────────────
-app.use(
-  helmet({
-    contentSecurityPolicy: false, // Disabled for Swagger UI; re-enable in production
-  })
-);
+const apiHelmet = helmet();
+const swaggerHelmet = helmet({ contentSecurityPolicy: false });
+app.use((req, res, next) => {
+  const isSwaggerRequest = req.path === '/api/docs' || req.path.startsWith('/api/docs/');
+  return (isSwaggerRequest ? swaggerHelmet : apiHelmet)(req, res, next);
+});
 
 app.use(
   cors({
@@ -54,12 +55,14 @@ app.use(
 );
 
 app.use(cookieParser());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 
 // ─── HTTP Request Logger (dev only) ──────────────────────────────
 if (process.env.NODE_ENV === 'development') {
-  app.use(morgan('dev'));
+  // Deliberately omit the URL because reset tokens and other identifiers may
+  // be present in paths or query strings.
+  app.use(morgan(':method :status :res[content-length] - :response-time ms'));
 }
 
 // ─── Global Rate Limiter ─────────────────────────────────────────
@@ -96,6 +99,7 @@ app.use(
  *   get:
  *     summary: Server health check
  *     tags: [System]
+ *     security: []
  *     responses:
  *       200:
  *         description: Server is running
@@ -128,7 +132,7 @@ app.use('/api/audit-logs', auditLogRoutes);
 app.all('{*path}', (req, res) => {
   res.status(404).json({
     success: false,
-    message: `Route ${req.method} ${req.originalUrl} not found`,
+    message: 'Route not found.',
   });
 });
 
@@ -145,7 +149,7 @@ const server = app.listen(PORT, () => {
 
 // ─── Handle unhandled promise rejections ─────────────────────────
 process.on('unhandledRejection', (err) => {
-  console.error(`❌ Unhandled Rejection: ${err.message}`);
+  console.error(`❌ Unhandled Rejection (${err?.name || 'Error'}).`);
   server.close(() => process.exit(1));
 });
 

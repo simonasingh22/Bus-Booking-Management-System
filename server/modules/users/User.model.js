@@ -59,8 +59,8 @@ const userSchema = new mongoose.Schema(
       pincode: String,
     },
     // Password reset fields (Phase 4)
-    passwordResetToken: String,
-    passwordResetExpires: Date,
+    passwordResetToken: { type: String, select: false },
+    passwordResetExpires: { type: Date, select: false },
     lastLogin: Date,
   },
   {

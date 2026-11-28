@@ -23,6 +23,7 @@ const { requireOperatorCompany } = require('../../middleware/operatorAuthorizati
  *   get:
  *     summary: Search trips by route, travel date, bus type, and price range
  *     tags: [Trips]
+ *     security: []
  *     parameters:
  *       - in: query
  *         name: sourceCity
@@ -49,6 +50,7 @@ router.get('/', optionalAuth, searchTrips);
  *   get:
  *     summary: Get trip details by ID
  *     tags: [Trips]
+ *     security: []
  *     parameters:
  *       - in: path
  *         name: id

@@ -23,6 +23,7 @@ const { requireOperatorCompany } = require('../../middleware/operatorAuthorizati
  *   get:
  *     summary: Get buses list with optional type, status, and search filters
  *     tags: [Buses]
+ *     security: []
  *     parameters:
  *       - in: query
  *         name: busType
@@ -44,6 +45,7 @@ router.get('/', optionalAuth, getAllBuses);
  *   get:
  *     summary: Get single bus details including seat layout template
  *     tags: [Buses]
+ *     security: []
  *     parameters:
  *       - in: path
  *         name: id

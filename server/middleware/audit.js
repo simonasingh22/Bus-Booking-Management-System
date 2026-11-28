@@ -29,7 +29,7 @@ const logAuditAction = async ({
       timestamp: new Date(),
     });
   } catch (err) {
-    console.error('AuditLog writing failed:', err.message);
+    console.error(`AuditLog writing failed (${err?.name || 'Error'}).`);
   }
 };
 

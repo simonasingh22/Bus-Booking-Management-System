@@ -106,7 +106,7 @@ const login = asyncHandler(async (req, res, next) => {
   // Find user and explicitly select password
   const user = await User.findOne({ email: email.toLowerCase() })
     .select('+password')
-    .populate('operatorId');
+    .populate('operatorId', 'name contactEmail contactPhone logo rating totalRatings isActive cancellationPolicy');
 
   if (!user || !(await user.comparePassword(password))) {
     return next(new AppError('Invalid email or password.', 401));
@@ -141,7 +141,10 @@ const login = asyncHandler(async (req, res, next) => {
  * @access  Private
  */
 const getMe = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id).populate('operatorId');
+  const user = await User.findById(req.user._id).populate(
+    'operatorId',
+    'name contactEmail contactPhone logo rating totalRatings isActive cancellationPolicy'
+  );
   sendSuccess(res, 200, 'Current user retrieved.', { user });
 });
 
@@ -209,7 +212,8 @@ const forgotPassword = asyncHandler(async (req, res, next) => {
     return next(new AppError('Please provide an email address.', 400));
   }
 
-  const user = await User.findOne({ email: email.toLowerCase() });
+  const user = await User.findOne({ email: email.toLowerCase() })
+    .select('+passwordResetToken +passwordResetExpires');
   if (!user) {
     // Return standard message to prevent email enumeration
     return sendSuccess(res, 200, 'If that email is registered, a password reset link has been sent.');
@@ -239,7 +243,7 @@ const resetPassword = asyncHandler(async (req, res, next) => {
   const user = await User.findOne({
     passwordResetToken: hashedToken,
     passwordResetExpires: { $gt: Date.now() },
-  });
+  }).select('+passwordResetToken +passwordResetExpires');
 
   if (!user) {
     return next(new AppError('Token is invalid or has expired.', 400));

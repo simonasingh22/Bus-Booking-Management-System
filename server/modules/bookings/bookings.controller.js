@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Booking = require('./Booking.model');
 const Trip = require('../trips/Trip.model');
 const Seat = require('../seats/Seat.model');
@@ -18,6 +19,7 @@ const {
   claimSeatForBooking,
   releaseBookingSeatClaims,
 } = require('../../utils/seatIntegrity');
+const { parsePagination, literalRegex } = require('../../utils/queryValidation');
 
 /**
  * @desc    Create a confirmed bus booking (Passenger Journey & Concurrency Check)
@@ -296,14 +298,20 @@ const createBooking = asyncHandler(async (req, res, next) => {
   });
 
   const populatedBooking = await Booking.findById(booking._id)
-    .populate('tripId')
-    .populate('busId')
-    .populate('operatorId')
-    .populate('routeId');
+    .populate('tripId', 'tripCode departureDate departureTime arrivalDate arrivalTime fares status boardingPoints droppingPoints')
+    .populate('busId', 'name busNumber busType amenities totalSeats layoutType deckType')
+    .populate('operatorId', 'name contactPhone rating logo')
+    .populate('routeId', 'sourceCity sourceState destinationCity destinationState distanceKm estimatedDurationMinutes');
 
   sendSuccess(res, 201, 'Booking confirmed successfully!', {
     booking: populatedBooking,
-    payment: verifiedPayment,
+    payment: {
+      _id: verifiedPayment._id,
+      bookingId: verifiedPayment.bookingId,
+      amount: verifiedPayment.amount,
+      currency: verifiedPayment.currency,
+      status: verifiedPayment.status,
+    },
   });
 });
 
@@ -314,11 +322,11 @@ const createBooking = asyncHandler(async (req, res, next) => {
  */
 const getBookingById = asyncHandler(async (req, res, next) => {
   const booking = await Booking.findById(req.params.id)
-    .populate('tripId')
-    .populate('busId')
-    .populate('operatorId')
-    .populate('routeId')
-    .populate('paymentId');
+    .populate('tripId', 'tripCode departureDate departureTime arrivalDate arrivalTime fares status boardingPoints droppingPoints')
+    .populate('busId', 'name busNumber busType amenities totalSeats layoutType deckType')
+    .populate('operatorId', 'name contactPhone rating logo')
+    .populate('routeId', 'sourceCity sourceState destinationCity destinationState distanceKm estimatedDurationMinutes')
+    .populate('paymentId', 'amount currency status refund createdAt updatedAt');
 
   await assertCanReadBooking(req.user, booking, req.operatorCompanyId);
 
@@ -394,9 +402,7 @@ const getMyBookings = asyncHandler(async (req, res) => {
  * @access  Private (Admin or Operator)
  */
 const getAllBookings = asyncHandler(async (req, res) => {
-  const page = parseInt(req.query.page, 10) || 1;
-  const limit = parseInt(req.query.limit, 10) || 15;
-  const skip = (page - 1) * limit;
+  const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 15 });
 
   const query = {};
 
@@ -404,25 +410,36 @@ const getAllBookings = asyncHandler(async (req, res) => {
     const pairs = await getOperatorTripPairs(req.operatorCompanyId);
     applyOperatorBookingScope(query, pairs);
   } else if (req.query.operatorId) {
+    if (!mongoose.isValidObjectId(req.query.operatorId)) {
+      throw new AppError('operatorId must be a valid identifier.', 400);
+    }
     query.operatorId = req.query.operatorId;
   }
 
   if (req.query.tripId) {
+    if (!mongoose.isValidObjectId(req.query.tripId)) {
+      throw new AppError('tripId must be a valid identifier.', 400);
+    }
     query.tripId = req.query.tripId;
   }
 
   if (req.query.status) {
+    if (typeof req.query.status !== 'string' || !Booking.schema.path('bookingStatus').enumValues.includes(req.query.status)) {
+      throw new AppError('status is not supported.', 400);
+    }
     query.bookingStatus = req.query.status;
   }
 
   if (req.query.search) {
-    const searchRegex = new RegExp(req.query.search, 'i');
-    query.$or = [
-      { pnr: searchRegex },
-      { 'contactDetails.email': searchRegex },
-      { 'contactDetails.phone': searchRegex },
-      { 'passengers.name': searchRegex },
-    ];
+    const searchRegex = literalRegex(req.query.search);
+    if (searchRegex) {
+      query.$or = [
+        { pnr: searchRegex },
+        { 'contactDetails.email': searchRegex },
+        { 'contactDetails.phone': searchRegex },
+        { 'passengers.name': searchRegex },
+      ];
+    }
   }
 
   const [bookings, total] = await Promise.all([

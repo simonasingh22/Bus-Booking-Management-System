@@ -6,11 +6,19 @@ const errorHandler = (err, req, res, next) => {
   let statusCode = err.statusCode || 500;
   let message = err.message || 'Internal Server Error';
 
+  if (err.type === 'entity.too.large') {
+    statusCode = 413;
+    message = 'Request body is too large.';
+  } else if (err.type === 'entity.parse.failed') {
+    statusCode = 400;
+    message = 'Request body contains invalid JSON.';
+  }
+
   // Mongoose validation error
   if (err.name === 'ValidationError') {
     statusCode = 400;
-    const messages = Object.values(err.errors).map((e) => e.message);
-    message = messages.join(', ');
+    const fields = Object.keys(err.errors || {});
+    message = fields.length ? `Validation failed for: ${fields.join(', ')}.` : 'Request validation failed.';
   }
 
   // Mongoose duplicate key error
@@ -23,7 +31,7 @@ const errorHandler = (err, req, res, next) => {
   // Mongoose cast error (invalid ObjectId)
   if (err.name === 'CastError') {
     statusCode = 400;
-    message = `Invalid ${err.path}: ${err.value}`;
+    message = `Invalid ${err.path || 'request'} value.`;
   }
 
   // JWT errors
@@ -34,6 +42,19 @@ const errorHandler = (err, req, res, next) => {
   if (err.name === 'TokenExpiredError') {
     statusCode = 401;
     message = 'Token expired. Please log in again.';
+  }
+
+  const isMappedError = err.isOperational ||
+    err.name === 'ValidationError' ||
+    err.name === 'CastError' ||
+    err.name === 'JsonWebTokenError' ||
+    err.name === 'TokenExpiredError' ||
+    err.code === 11000 ||
+    err.type === 'entity.too.large' ||
+    err.type === 'entity.parse.failed';
+  if (!isMappedError || (statusCode >= 500 && !err.isOperational)) {
+    statusCode = statusCode >= 400 && statusCode < 500 && isMappedError ? statusCode : 500;
+    message = 'Internal server error.';
   }
 
   res.status(statusCode).json({

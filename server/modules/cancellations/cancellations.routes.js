@@ -7,6 +7,10 @@ const {
 } = require('./cancellations.controller');
 const { protect } = require('../../middleware/auth');
 const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
+const {
+  cancellationReadLimiter,
+  cancellationWriteLimiter,
+} = require('../../middleware/sensitiveRateLimit');
 
 /**
  * @swagger
@@ -36,7 +40,7 @@ router.use(requireOperatorCompany);
  *       200:
  *         description: Refund estimate preview
  */
-router.get('/estimate/:bookingId', estimateRefund);
+router.get('/estimate/:bookingId', cancellationReadLimiter, estimateRefund);
 
 /**
  * @swagger
@@ -62,7 +66,7 @@ router.get('/estimate/:bookingId', estimateRefund);
  *       200:
  *         description: Booking cancelled and refund processed
  */
-router.post('/', cancelBooking);
+router.post('/', cancellationWriteLimiter, cancelBooking);
 
 /**
  * @swagger
@@ -76,6 +80,6 @@ router.post('/', cancelBooking);
  *       200:
  *         description: List of user cancellations
  */
-router.get('/my-cancellations', getMyCancellations);
+router.get('/my-cancellations', cancellationReadLimiter, getMyCancellations);
 
 module.exports = router;

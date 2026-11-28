@@ -22,8 +22,9 @@ const { protect } = require('../../middleware/auth');
  * @swagger
  * /auth/register:
  *   post:
- *     summary: Register a new customer or operator
+ *     summary: Register a new customer account
  *     tags: [Auth]
+ *     security: []
  *     requestBody:
  *       required: true
  *       content:
@@ -40,9 +41,6 @@ const { protect } = require('../../middleware/auth');
  *                 type: string
  *               phone:
  *                 type: string
- *               role:
- *                 type: string
- *                 enum: [customer, operator]
  *     responses:
  *       201:
  *         description: User registered successfully
@@ -59,6 +57,7 @@ router.post('/register', register);
  *   post:
  *     summary: Log in with email and password
  *     tags: [Auth]
+ *     security: []
  *     requestBody:
  *       required: true
  *       content:
@@ -101,6 +100,8 @@ router.get('/me', protect, getMe);
  *   post:
  *     summary: Log out current user and clear cookie
  *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
  *     responses:
  *       200:
  *         description: Successfully logged out
@@ -139,6 +140,7 @@ router.patch('/update-password', protect, updatePassword);
  *   post:
  *     summary: Request password reset token
  *     tags: [Auth]
+ *     security: []
  *     requestBody:
  *       required: true
  *       content:
@@ -161,6 +163,7 @@ router.post('/forgot-password', forgotPassword);
  *   patch:
  *     summary: Reset password with token
  *     tags: [Auth]
+ *     security: []
  *     parameters:
  *       - in: path
  *         name: token

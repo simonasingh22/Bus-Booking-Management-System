@@ -4,6 +4,8 @@ const Trip = require('../trips/Trip.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { generateSeatTemplate } = require('../../utils/seatLayoutGenerator');
 const { logAuditAction } = require('../../middleware/audit');
+const mongoose = require('mongoose');
+const { parsePagination, literalRegex } = require('../../utils/queryValidation');
 const {
   getActiveOperatorCompanyId,
   assertOperatorOwnsBus,
@@ -15,9 +17,7 @@ const {
  * @access  Private/Public
  */
 const getAllBuses = asyncHandler(async (req, res) => {
-  const page = parseInt(req.query.page, 10) || 1;
-  const limit = parseInt(req.query.limit, 10) || 10;
-  const skip = (page - 1) * limit;
+  const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 10 });
 
   const query = {};
 
@@ -25,20 +25,29 @@ const getAllBuses = asyncHandler(async (req, res) => {
   if (req.user && req.user.role === 'operator') {
     query.operatorId = await getActiveOperatorCompanyId(req.user);
   } else if (req.query.operatorId) {
+    if (!mongoose.isValidObjectId(req.query.operatorId)) {
+      throw new AppError('operatorId must be a valid identifier.', 400);
+    }
     query.operatorId = req.query.operatorId;
   }
 
   if (req.query.busType) {
+    if (typeof req.query.busType !== 'string' || !Bus.schema.path('busType').enumValues.includes(req.query.busType)) {
+      throw new AppError('busType is not supported.', 400);
+    }
     query.busType = req.query.busType;
   }
 
   if (req.query.status) {
+    if (typeof req.query.status !== 'string' || !Bus.schema.path('status').enumValues.includes(req.query.status)) {
+      throw new AppError('status is not supported.', 400);
+    }
     query.status = req.query.status;
   }
 
   if (req.query.search) {
-    const searchRegex = new RegExp(req.query.search, 'i');
-    query.$or = [{ busNumber: searchRegex }, { name: searchRegex }];
+    const searchRegex = literalRegex(req.query.search);
+    if (searchRegex) query.$or = [{ busNumber: searchRegex }, { name: searchRegex }];
   }
 
   const [buses, total] = await Promise.all([
