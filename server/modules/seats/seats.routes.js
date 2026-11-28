@@ -6,6 +6,7 @@ const {
   releaseSeats,
 } = require('./seats.controller');
 const { protect } = require('../../middleware/auth');
+const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
 
 /**
  * @swagger
@@ -36,6 +37,7 @@ router.get('/trip/:tripId', getSeatsByTrip);
 
 // Protected actions: locking and releasing seats
 router.use(protect);
+router.use(requireOperatorCompany);
 
 /**
  * @swagger

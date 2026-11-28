@@ -6,6 +6,12 @@ const Route = require('../routes/Route.model');
 const Seat = require('../seats/Seat.model');
 const Payment = require('../payments/Payment.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
+const {
+  getOperatorTripPairs,
+  getOperatorBookingFilter,
+  filterOwnedTrips,
+  assertOperatorOwnsTrip,
+} = require('../../utils/operatorAuthorization');
 
 const settledBookingFilter = {
   bookingStatus: 'confirmed',
@@ -41,9 +47,7 @@ const getSettledBookings = async (filter = {}) => {
   const payments = await Payment.find({ status: 'captured' });
   const paymentBookingIds = payments.map((payment) => payment.bookingId);
   const bookings = await Booking.find({
-    ...settledBookingFilter,
-    ...filter,
-    _id: { $in: paymentBookingIds },
+    $and: [settledBookingFilter, filter, { _id: { $in: paymentBookingIds } }],
   });
   const settledBookings = bookings.filter(isSettledBooking);
   const bookingIds = new Set(settledBookings.map((booking) => booking._id.toString()));
@@ -60,7 +64,7 @@ const getProcessedRefunds = async (filter = {}) => {
   if (!Object.keys(filter).length) return refundPayments;
 
   const bookingIds = refundPayments.map((payment) => payment.bookingId);
-  const bookings = await Booking.find({ _id: { $in: bookingIds }, ...filter }).select('_id');
+  const bookings = await Booking.find({ $and: [{ _id: { $in: bookingIds } }, filter] }).select('_id');
   const allowedBookingIds = new Set(bookings.map((booking) => booking._id.toString()));
   return refundPayments.filter((payment) => allowedBookingIds.has(payment.bookingId.toString()));
 };
@@ -74,18 +78,21 @@ const getDashboardStats = asyncHandler(async (req, res) => {
   const query = {};
   const busQuery = { status: 'active' };
 
+  let operatorPairs = null;
   if (req.user.role === 'operator') {
-    query.operatorId = req.user.operatorId;
-    busQuery.operatorId = req.user.operatorId;
+    query.operatorId = req.operatorCompanyId;
+    busQuery.operatorId = req.operatorCompanyId;
+    operatorPairs = await getOperatorTripPairs(req.operatorCompanyId);
   }
 
   // 1. Confirmed Bookings & Revenue
-  const { bookings: confirmedBookings, payments } = await getSettledBookings(
-    req.user.role === 'operator' ? { operatorId: req.user.operatorId } : {}
-  );
+  const bookingFilter = req.user.role === 'operator'
+    ? getOperatorBookingFilter(operatorPairs)
+    : {};
+  const { bookings: confirmedBookings, payments } = await getSettledBookings(bookingFilter);
   const financials = calculateFinancials(confirmedBookings, payments);
   const processedRefunds = await getProcessedRefunds(
-    req.user.role === 'operator' ? { operatorId: req.user.operatorId } : {}
+    req.user.role === 'operator' ? bookingFilter : {}
   );
   financials.processedRefunds = processedRefunds.reduce(
     (sum, payment) => sum + (payment.refund.amount || 0),
@@ -99,10 +106,13 @@ const getDashboardStats = asyncHandler(async (req, res) => {
     .populate('routeId', 'sourceCity destinationCity')
     .populate('busId', 'name busNumber');
 
-  const totalTripsCount = activeTrips.length;
+  const scopedActiveTrips = req.user.role === 'operator'
+    ? await filterOwnedTrips(req.operatorCompanyId, activeTrips)
+    : activeTrips;
+  const totalTripsCount = scopedActiveTrips.length;
   let aggregateTotalSeats = 0;
   let aggregateBookedSeats = 0;
-  const activeTripIds = new Set(activeTrips.map((trip) => trip._id.toString()));
+  const activeTripIds = new Set(scopedActiveTrips.map((trip) => trip._id.toString()));
   const settledPassengersByTrip = new Map();
   confirmedBookings.forEach((booking) => {
     if (activeTripIds.has(booking.tripId.toString())) {
@@ -111,7 +121,7 @@ const getDashboardStats = asyncHandler(async (req, res) => {
     }
   });
 
-  activeTrips.forEach((t) => {
+  scopedActiveTrips.forEach((t) => {
     aggregateTotalSeats += t.totalSeats || 0;
     aggregateBookedSeats += settledPassengersByTrip.get(t._id.toString()) || 0;
   });
@@ -170,16 +180,23 @@ const getTripManifest = asyncHandler(async (req, res, next) => {
     return next(new AppError('Trip not found.', 404));
   }
 
-  // Operator isolation
-  if (
-    req.user.role === 'operator' &&
-    req.user.operatorId?.toString() !== trip.operatorId?._id.toString()
-  ) {
-    return next(new AppError('You do not have access to view this manifest.', 403));
+  if (req.user.role === 'operator') {
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   // Only paid, captured bookings are financially settled and eligible for the manifest.
-  const { bookings: confirmedBookings, payments } = await getSettledBookings({ tripId });
+  const tripBookingFilter = req.user.role === 'operator'
+    ? getOperatorBookingFilter([{
+      tripId: trip._id,
+      busId: trip.busId?._id || trip.busId,
+      operatorId: req.operatorCompanyId,
+    }])
+    : {};
+  const { bookings: confirmedBookings, payments } = await getSettledBookings({ ...tripBookingFilter, tripId });
   confirmedBookings.sort((a, b) => a.createdAt - b.createdAt);
 
   // Reconcile passenger rows
@@ -251,21 +268,35 @@ const getOccupancySummary = asyncHandler(async (req, res) => {
   const query = { status: { $in: ['scheduled', 'boarding', 'in-transit', 'completed'] } };
 
   if (req.user.role === 'operator') {
-    query.operatorId = req.user.operatorId;
+    query.operatorId = req.operatorCompanyId;
   } else if (req.query.operatorId) {
     query.operatorId = req.query.operatorId;
   }
 
-  const trips = await Trip.find(query)
+  let trips = await Trip.find(query)
     .populate('busId', 'name busNumber busType totalSeats')
     .populate('operatorId', 'name')
     .populate('routeId', 'sourceCity destinationCity')
     .sort({ departureDate: -1, departureTime: 1 })
     .limit(50);
 
+  if (req.user.role === 'operator') {
+    trips = await filterOwnedTrips(req.operatorCompanyId, trips);
+  }
+
   const reportItems = await Promise.all(
     trips.map(async (trip) => {
-      const { bookings: confirmedBookings, payments } = await getSettledBookings({ tripId: trip._id });
+      const tripBookingFilter = req.user.role === 'operator'
+        ? getOperatorBookingFilter([{
+          tripId: trip._id,
+          busId: trip.busId?._id || trip.busId,
+          operatorId: req.operatorCompanyId,
+        }])
+        : {};
+      const { bookings: confirmedBookings, payments } = await getSettledBookings({
+        ...tripBookingFilter,
+        tripId: trip._id,
+      });
 
       let totalPassengers = 0;
       confirmedBookings.forEach((b) => {

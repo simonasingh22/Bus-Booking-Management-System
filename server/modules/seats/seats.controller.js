@@ -2,6 +2,7 @@ const Seat = require('./Seat.model');
 const Trip = require('../trips/Trip.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const { assertOperatorOwnsTrip } = require('../../utils/operatorAuthorization');
 
 /**
  * @desc    Get all seats for a trip with automatic expired lock clearance
@@ -61,6 +62,14 @@ const lockSeats = asyncHandler(async (req, res, next) => {
   const trip = await Trip.findById(tripId);
   if (!trip || trip.status !== 'scheduled') {
     return next(new AppError('Trip is no longer accepting new bookings.', 400));
+  }
+
+  if (req.user.role === 'operator') {
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   const now = new Date();
@@ -133,6 +142,16 @@ const releaseSeats = asyncHandler(async (req, res, next) => {
 
   if (!tripId || !seatNumbers || !Array.isArray(seatNumbers)) {
     return next(new AppError('Please provide tripId and seatNumbers.', 400));
+  }
+
+  if (req.user.role === 'operator') {
+    const trip = await Trip.findById(tripId);
+    if (!trip) return next(new AppError('Trip not found.', 404));
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   const query = {

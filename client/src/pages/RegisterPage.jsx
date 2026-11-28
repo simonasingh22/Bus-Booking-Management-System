@@ -1,20 +1,17 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Bus, Lock, Mail, User, Phone, Building, AlertCircle, ArrowRight } from 'lucide-react';
+import { Bus, Lock, Mail, User, Phone, AlertCircle, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function RegisterPage() {
   const navigate = useNavigate();
   const { register } = useAuth();
 
-  const [role, setRole] = useState('customer'); // 'customer' | 'operator'
   const [formData, setFormData] = useState({
     name: '',
     email: '',
     password: '',
     phone: '',
-    operatorName: '',
-    operatorLicense: '',
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -43,20 +40,11 @@ export default function RegisterPage() {
         email: formData.email,
         password: formData.password,
         phone: formData.phone,
-        role,
-        ...(role === 'operator' && {
-          operatorName: formData.operatorName,
-          operatorLicense: formData.operatorLicense,
-        }),
       };
 
       const res = await register(payload);
       if (res.success) {
-        if (role === 'operator') {
-          navigate('/admin/trips');
-        } else {
-          navigate('/');
-        }
+        navigate('/');
       } else {
         setError(res.message || 'Registration failed');
       }
@@ -129,57 +117,13 @@ export default function RegisterPage() {
             Create an Account
           </h2>
           <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.875rem', marginTop: '0.25rem' }}>
-            Join thousands of travelers and transport operators
+            Join thousands of travelers
           </p>
         </div>
 
-        {/* Role Toggle Selector */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            background: 'var(--color-bg-primary)',
-            padding: '4px',
-            borderRadius: '10px',
-            marginBottom: '1.5rem',
-            border: '1px solid var(--color-border)',
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => setRole('customer')}
-            style={{
-              padding: '0.5rem',
-              borderRadius: '8px',
-              border: 'none',
-              fontSize: '0.875rem',
-              fontWeight: 500,
-              cursor: 'pointer',
-              background: role === 'customer' ? 'var(--color-accent)' : 'transparent',
-              color: role === 'customer' ? '#fff' : 'var(--color-text-secondary)',
-              transition: 'all 0.2s ease',
-            }}
-          >
-            Passenger / Customer
-          </button>
-          <button
-            type="button"
-            onClick={() => setRole('operator')}
-            style={{
-              padding: '0.5rem',
-              borderRadius: '8px',
-              border: 'none',
-              fontSize: '0.875rem',
-              fontWeight: 500,
-              cursor: 'pointer',
-              background: role === 'operator' ? 'var(--color-accent)' : 'transparent',
-              color: role === 'operator' ? '#fff' : 'var(--color-text-secondary)',
-              transition: 'all 0.2s ease',
-            }}
-          >
-            Bus Operator
-          </button>
-        </div>
+        <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.875rem', marginBottom: '1.5rem' }}>
+          Create a customer account. Operator access must be provisioned by an administrator.
+        </p>
 
         {error && (
           <div
@@ -319,81 +263,6 @@ export default function RegisterPage() {
               />
             </div>
           </div>
-
-          {role === 'operator' && (
-            <>
-              <div>
-                <label
-                  style={{
-                    display: 'block',
-                    fontSize: '0.875rem',
-                    fontWeight: 500,
-                    color: 'var(--color-text-primary)',
-                    marginBottom: '0.35rem',
-                  }}
-                >
-                  Operator Company Name
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <Building
-                    size={16}
-                    color="var(--color-text-secondary)"
-                    style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
-                  />
-                  <input
-                    type="text"
-                    name="operatorName"
-                    required
-                    value={formData.operatorName}
-                    onChange={handleChange}
-                    placeholder="e.g. Royal Travels Pvt Ltd"
-                    style={{
-                      width: '100%',
-                      padding: '0.65rem 0.75rem 0.65rem 2.5rem',
-                      background: 'var(--color-bg-primary)',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: '8px',
-                      color: 'var(--color-text-primary)',
-                      fontSize: '0.9rem',
-                      outline: 'none',
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  style={{
-                    display: 'block',
-                    fontSize: '0.875rem',
-                    fontWeight: 500,
-                    color: 'var(--color-text-primary)',
-                    marginBottom: '0.35rem',
-                  }}
-                >
-                  Commercial Permit / License Number
-                </label>
-                <input
-                  type="text"
-                  name="operatorLicense"
-                  required
-                  value={formData.operatorLicense}
-                  onChange={handleChange}
-                  placeholder="e.g. KA-COM-2024-99881"
-                  style={{
-                    width: '100%',
-                    padding: '0.65rem 0.75rem',
-                    background: 'var(--color-bg-primary)',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: '8px',
-                    color: 'var(--color-text-primary)',
-                    fontSize: '0.9rem',
-                    outline: 'none',
-                  }}
-                />
-              </div>
-            </>
-          )}
 
           <div>
             <label

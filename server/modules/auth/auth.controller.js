@@ -1,9 +1,9 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../users/User.model');
-const Operator = require('../operators/Operator.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const { getJwtSecret } = require('../../config/auth');
 
 /**
  * Sign JWT token for user
@@ -11,7 +11,7 @@ const { logAuditAction } = require('../../middleware/audit');
 const signToken = (id) => {
   return jwt.sign(
     { id },
-    process.env.JWT_SECRET || 'busbooking_dev_secret_key_2024_algions',
+    getJwtSecret(),
     {
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     }
@@ -57,16 +57,10 @@ const createSendToken = (user, statusCode, req, res, message = 'Success') => {
  * @access  Public
  */
 const register = asyncHandler(async (req, res, next) => {
-  const { name, email, password, phone, role, operatorName, operatorLicense } = req.body;
+  const { name, email, password, phone } = req.body;
 
   if (!name || !email || !password) {
     return next(new AppError('Please provide name, email, and password.', 400));
-  }
-
-  // Prevent registration as admin via public API
-  let assignedRole = 'customer';
-  if (role === 'operator') {
-    assignedRole = 'operator';
   }
 
   const existingUser = await User.findOne({ email: email.toLowerCase() });
@@ -74,30 +68,13 @@ const register = asyncHandler(async (req, res, next) => {
     return next(new AppError('An account with this email already exists.', 409));
   }
 
-  let operatorId = null;
-
-  // If registering as operator, optionally link or create an operator entity
-  if (assignedRole === 'operator' && operatorName) {
-    let operator = await Operator.findOne({ name: operatorName.trim() });
-    if (!operator) {
-      operator = await Operator.create({
-        name: operatorName.trim(),
-        contactEmail: email.toLowerCase(),
-        contactPhone: phone || '9876543210',
-        licenseNumber: operatorLicense || `LIC-${Date.now()}`,
-        address: { city: 'Default', state: 'Default' },
-      });
-    }
-    operatorId = operator._id;
-  }
-
+  // Public input is allowlisted; role and operator/company fields are never trusted.
   const newUser = await User.create({
     name,
     email,
     password,
     phone,
-    role: assignedRole,
-    operatorId,
+    role: 'customer',
   });
 
   await logAuditAction({
@@ -281,6 +258,7 @@ const resetPassword = asyncHandler(async (req, res, next) => {
 });
 
 module.exports = {
+  signToken,
   register,
   login,
   getMe,

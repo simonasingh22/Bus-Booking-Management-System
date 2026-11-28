@@ -4,6 +4,15 @@ const Seat = require('../seats/Seat.model');
 const Payment = require('../payments/Payment.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
+const {
+  getAuthenticatedBookingFilter,
+  assertCanReadBooking,
+} = require('../../utils/bookingAuthorization');
+const {
+  getOperatorTripPairs,
+  applyOperatorBookingScope,
+  assertOperatorOwnsTrip,
+} = require('../../utils/operatorAuthorization');
 
 /**
  * @desc    Create a confirmed bus booking (Passenger Journey & Concurrency Check)
@@ -25,7 +34,10 @@ const createBooking = asyncHandler(async (req, res, next) => {
 
   // 1. Idempotency Check (prevents duplicate submission on network retries)
   if (idempotencyKey) {
-    const existingBooking = await Booking.findOne({ idempotencyKey })
+    const existingBooking = await Booking.findOne({
+      idempotencyKey,
+      ...getAuthenticatedBookingFilter(req.user),
+    })
       .populate('tripId')
       .populate('busId')
       .populate('operatorId')
@@ -54,6 +66,14 @@ const createBooking = asyncHandler(async (req, res, next) => {
   const trip = await Trip.findById(tripId);
   if (!trip || trip.status !== 'scheduled') {
     return next(new AppError('This trip is not open for new bookings.', 400));
+  }
+
+  if (req.user.role === 'operator') {
+    try {
+      await assertOperatorOwnsTrip(req.operatorCompanyId, trip);
+    } catch (error) {
+      return next(error);
+    }
   }
 
   const now = new Date();
@@ -216,17 +236,7 @@ const getBookingById = asyncHandler(async (req, res, next) => {
     .populate('routeId')
     .populate('paymentId');
 
-  if (!booking) {
-    return next(new AppError('Booking not found.', 404));
-  }
-
-  // Passenger can only view their own booking; Admin/Operator can view all
-  if (
-    req.user.role === 'customer' &&
-    booking.userId.toString() !== req.user._id.toString()
-  ) {
-    return next(new AppError('You do not have access to view this booking.', 403));
-  }
+  await assertCanReadBooking(req.user, booking, req.operatorCompanyId);
 
   sendSuccess(res, 200, 'Booking retrieved successfully.', { booking });
 });
@@ -238,17 +248,41 @@ const getBookingById = asyncHandler(async (req, res, next) => {
  */
 const getBookingByPNR = asyncHandler(async (req, res, next) => {
   const booking = await Booking.findOne({ pnr: req.params.pnr.trim().toUpperCase() })
-    .populate('tripId')
-    .populate('busId')
-    .populate('operatorId')
-    .populate('routeId')
-    .populate('paymentId');
+    .select(
+      'pnr bookingStatus tripId busId operatorId routeId passengers.seatNumber passengers.deck passengers.seatType boardingPoint.pointName boardingPoint.time droppingPoint.pointName droppingPoint.time'
+    )
+    .populate('tripId', 'tripCode departureDate departureTime arrivalDate arrivalTime')
+    .populate('busId', 'name busNumber busType')
+    .populate('operatorId', 'name')
+    .populate('routeId', 'sourceCity sourceState destinationCity destinationState');
 
   if (!booking) {
     return next(new AppError(`No booking found with PNR ${req.params.pnr}.`, 404));
   }
 
-  sendSuccess(res, 200, 'Booking details retrieved by PNR.', { booking });
+  const asObject = (value) => value?.toObject ? value.toObject() : value;
+  const pick = (value, fields) => {
+    const object = asObject(value);
+    if (!object) return null;
+    return Object.fromEntries(fields
+      .filter((field) => object[field] !== undefined && object[field] !== null)
+      .map((field) => [field, object[field]]));
+  };
+  const publicBooking = {
+    pnr: booking.pnr,
+    bookingStatus: booking.bookingStatus,
+    tripId: pick(booking.tripId, ['tripCode', 'departureDate', 'departureTime', 'arrivalDate', 'arrivalTime']),
+    busId: pick(booking.busId, ['name', 'busNumber', 'busType']),
+    operatorId: pick(booking.operatorId, ['name']),
+    routeId: pick(booking.routeId, ['sourceCity', 'sourceState', 'destinationCity', 'destinationState']),
+    passengers: (booking.passengers || []).map((passenger) =>
+      pick(passenger, ['seatNumber', 'deck', 'seatType'])
+    ),
+    boardingPoint: pick(booking.boardingPoint, ['pointName', 'time']),
+    droppingPoint: pick(booking.droppingPoint, ['pointName', 'time']),
+  };
+
+  sendSuccess(res, 200, 'Booking details retrieved by PNR.', { booking: publicBooking });
 });
 
 /**
@@ -257,7 +291,7 @@ const getBookingByPNR = asyncHandler(async (req, res, next) => {
  * @access  Private (Customer)
  */
 const getMyBookings = asyncHandler(async (req, res) => {
-  const bookings = await Booking.find({ userId: req.user._id })
+  const bookings = await Booking.find(getAuthenticatedBookingFilter(req.user))
     .populate('tripId')
     .populate('busId', 'name busNumber busType amenities')
     .populate('operatorId', 'name contactPhone rating')
@@ -283,7 +317,8 @@ const getAllBookings = asyncHandler(async (req, res) => {
   const query = {};
 
   if (req.user.role === 'operator') {
-    query.operatorId = req.user.operatorId;
+    const pairs = await getOperatorTripPairs(req.operatorCompanyId);
+    applyOperatorBookingScope(query, pairs);
   } else if (req.query.operatorId) {
     query.operatorId = req.query.operatorId;
   }

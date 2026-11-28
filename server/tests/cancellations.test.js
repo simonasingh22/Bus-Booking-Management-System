@@ -5,6 +5,7 @@ const {
   simulateRefund,
   applyRefundToPayment,
 } = require('../modules/cancellations/cancellations.controller');
+const { assertCanManageBooking } = require('../utils/bookingAuthorization');
 
 describe('Cancellations & Tiered Refund Policies Unit Tests', () => {
   const policy = {
@@ -14,11 +15,25 @@ describe('Cancellations & Tiered Refund Policies Unit Tests', () => {
     cancellationChargePercent: 10,
   };
 
+  const localDateAndTime = (date) => ({
+    date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+    time: `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`,
+  });
+
+  it('allows cancellation and refund estimates only for the owner or admin', async () => {
+    const booking = { userId: 'customer-a' };
+    await assert.doesNotReject(() => assertCanManageBooking({ _id: 'customer-a', role: 'customer' }, booking));
+    await assert.rejects(
+      () => assertCanManageBooking({ _id: 'customer-b', role: 'customer' }, booking),
+      (error) => error.statusCode === 404
+    );
+    await assert.doesNotReject(() => assertCanManageBooking({ _id: 'admin', role: 'admin' }, booking));
+  });
+
   it('should grant 90% refund when cancelling > 24 hours prior to departure', () => {
     // 30 hours from now
     const futureDate = new Date(Date.now() + 30 * 60 * 60 * 1000);
-    const dateStr = futureDate.toISOString().split('T')[0];
-    const timeStr = `${String(futureDate.getHours()).padStart(2, '0')}:${String(futureDate.getMinutes()).padStart(2, '0')}`;
+    const { date: dateStr, time: timeStr } = localDateAndTime(futureDate);
 
     const totalAmount = 1000;
     const res = evaluateCancellationPolicy(dateStr, timeStr, policy, totalAmount);
@@ -31,8 +46,7 @@ describe('Cancellations & Tiered Refund Policies Unit Tests', () => {
   it('should grant 50% refund when cancelling 12 to 24 hours prior to departure', () => {
     // 18 hours from now
     const futureDate = new Date(Date.now() + 18 * 60 * 60 * 1000);
-    const dateStr = futureDate.toISOString().split('T')[0];
-    const timeStr = `${String(futureDate.getHours()).padStart(2, '0')}:${String(futureDate.getMinutes()).padStart(2, '0')}`;
+    const { date: dateStr, time: timeStr } = localDateAndTime(futureDate);
 
     const totalAmount = 1000;
     const res = evaluateCancellationPolicy(dateStr, timeStr, policy, totalAmount);
@@ -45,8 +59,7 @@ describe('Cancellations & Tiered Refund Policies Unit Tests', () => {
   it('should grant 0% refund (non-refundable) when cancelling < 4 hours prior to departure', () => {
     // 2 hours from now
     const futureDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
-    const dateStr = futureDate.toISOString().split('T')[0];
-    const timeStr = `${String(futureDate.getHours()).padStart(2, '0')}:${String(futureDate.getMinutes()).padStart(2, '0')}`;
+    const { date: dateStr, time: timeStr } = localDateAndTime(futureDate);
 
     const totalAmount = 1000;
     const res = evaluateCancellationPolicy(dateStr, timeStr, policy, totalAmount);

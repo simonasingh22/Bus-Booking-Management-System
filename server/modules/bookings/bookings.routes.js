@@ -8,6 +8,7 @@ const {
   getAllBookings,
 } = require('./bookings.controller');
 const { protect, restrictTo } = require('../../middleware/auth');
+const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
 
 /**
  * @swagger
@@ -39,6 +40,7 @@ router.get('/pnr/:pnr', getBookingByPNR);
 
 // All subsequent booking routes require authentication
 router.use(protect);
+router.use(requireOperatorCompany);
 
 /**
  * @swagger

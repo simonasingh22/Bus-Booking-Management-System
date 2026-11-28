@@ -1,4 +1,6 @@
+const mongoose = require('mongoose');
 const User = require('./User.model');
+const Operator = require('../operators/Operator.model');
 const { AppError, asyncHandler, sendSuccess } = require('../../utils/helpers');
 const { logAuditAction } = require('../../middleware/audit');
 
@@ -127,10 +129,73 @@ const updateUserStatus = asyncHandler(async (req, res, next) => {
   });
 });
 
+/**
+ * @desc    Assign an existing user to an existing active operator (Admin only)
+ * @route   PATCH /api/users/:id/operator
+ * @access  Private (Admin)
+ */
+const assignOperator = asyncHandler(async (req, res, next) => {
+  if (req.user?.role !== 'admin') {
+    return next(new AppError('Only administrators can assign operator access.', 403));
+  }
+
+  const userId = req.params.id;
+  const { operatorId } = req.body || {};
+  if (!mongoose.isValidObjectId(userId) || !mongoose.isValidObjectId(operatorId)) {
+    return next(new AppError('Please provide valid user and operator IDs.', 400));
+  }
+
+  if (String(req.user._id) === String(userId)) {
+    return next(new AppError('Administrators cannot assign operator access to themselves.', 403));
+  }
+
+  const [targetUser, operator] = await Promise.all([
+    User.findById(userId),
+    Operator.findOne({ _id: operatorId, isActive: true }),
+  ]);
+
+  if (!targetUser) {
+    return next(new AppError('User not found.', 404));
+  }
+  if (targetUser.role === 'admin') {
+    return next(new AppError('An administrator cannot be reassigned as an operator.', 400));
+  }
+  if (!operator) {
+    return next(new AppError('Active operator not found.', 404));
+  }
+
+  // Update role and company link together on the same user document.
+  const updatedUser = await User.findOneAndUpdate(
+    { _id: targetUser._id },
+    { $set: { role: 'operator', operatorId: operator._id } },
+    { new: true, runValidators: true }
+  ).select('-passwordResetToken -passwordResetExpires');
+
+  if (!updatedUser) {
+    return next(new AppError('User could not be updated.', 409));
+  }
+
+  await logAuditAction({
+    req,
+    action: 'USER_UPDATE',
+    entityType: 'User',
+    entityId: updatedUser._id,
+    details: { role: 'operator', operatorId: String(operator._id) },
+  });
+
+  const userData = updatedUser.toObject ? updatedUser.toObject() : { ...updatedUser };
+  delete userData.password;
+  delete userData.passwordResetToken;
+  delete userData.passwordResetExpires;
+
+  sendSuccess(res, 200, 'Operator access assigned successfully.', { user: userData });
+});
+
 module.exports = {
   getProfile,
   updateProfile,
   getAllUsers,
   getUserById,
   updateUserStatus,
+  assignOperator,
 };

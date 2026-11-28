@@ -3,10 +3,25 @@ const assert = require('node:assert');
 const crypto = require('crypto');
 const {
   isValidRazorpaySignature,
+  assertCanAccessPayment,
 } = require('../modules/payments/payments.controller');
 
 describe('Payments & Razorpay Security Unit Tests', () => {
   const testSecret = 'rzp_secret_test_998877';
+
+  it('allows a customer to access their payment and conceals another customer payment', async () => {
+    const payment = { userId: 'customer-a' };
+    await assert.doesNotReject(() => assertCanAccessPayment({ _id: 'customer-a', role: 'customer' }, payment));
+    await assert.rejects(
+      () => assertCanAccessPayment({ _id: 'customer-b', role: 'customer' }, payment),
+      (error) => error.statusCode === 404 && error.message === 'Payment record not found.'
+    );
+  });
+
+  it('preserves administrator payment detail access', async () => {
+    const payment = { userId: 'customer-a' };
+    await assert.doesNotReject(() => assertCanAccessPayment({ _id: 'admin', role: 'admin' }, payment));
+  });
 
   it('should accurately verify authentic Razorpay HMAC SHA256 signatures', () => {
     const orderId = 'order_test_12345';

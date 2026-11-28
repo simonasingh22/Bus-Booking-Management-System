@@ -85,7 +85,8 @@ router.use(protect);
  *       201:
  *         description: Route created
  */
-router.post('/', restrictTo('admin', 'operator'), createRoute);
+// Route records are shared across operators and have no company owner field.
+router.post('/', restrictTo('admin'), createRoute);
 
 /**
  * @swagger
@@ -99,7 +100,7 @@ router.post('/', restrictTo('admin', 'operator'), createRoute);
  *       200:
  *         description: Route updated
  */
-router.patch('/:id', restrictTo('admin', 'operator'), updateRoute);
+router.patch('/:id', restrictTo('admin'), updateRoute);
 
 /**
  * @swagger

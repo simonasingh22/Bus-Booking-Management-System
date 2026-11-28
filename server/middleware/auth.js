@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const User = require('../modules/users/User.model');
 const { AppError, asyncHandler } = require('../utils/helpers');
+const { getJwtSecret } = require('../config/auth');
 
 /**
  * Protect routes: verifies JWT from Authorization header or cookie
@@ -25,10 +26,7 @@ const protect = asyncHandler(async (req, res, next) => {
   }
 
   // 3. Verify token
-  const decoded = jwt.verify(
-    token,
-    process.env.JWT_SECRET || 'busbooking_super_secret_jwt_key_2026'
-  );
+  const decoded = jwt.verify(token, getJwtSecret());
 
   // 4. Check if user still exists
   const currentUser = await User.findById(decoded.id);
@@ -62,10 +60,7 @@ const optionalAuth = asyncHandler(async (req, res, next) => {
 
   if (token) {
     try {
-      const decoded = jwt.verify(
-        token,
-        process.env.JWT_SECRET || 'busbooking_super_secret_jwt_key_2026'
-      );
+      const decoded = jwt.verify(token, getJwtSecret());
       const currentUser = await User.findById(decoded.id);
       if (currentUser && currentUser.isActive) {
         req.user = currentUser;

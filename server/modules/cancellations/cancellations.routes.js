@@ -6,6 +6,7 @@ const {
   getMyCancellations,
 } = require('./cancellations.controller');
 const { protect } = require('../../middleware/auth');
+const { requireOperatorCompany } = require('../../middleware/operatorAuthorization');
 
 /**
  * @swagger
@@ -15,6 +16,7 @@ const { protect } = require('../../middleware/auth');
  */
 
 router.use(protect);
+router.use(requireOperatorCompany);
 
 /**
  * @swagger
