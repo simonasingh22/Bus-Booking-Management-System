@@ -97,6 +97,12 @@ const tripSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    // Internal idempotency ledger for retried cancellation seat-counter updates.
+    seatReleaseCancellationIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Cancellation' }],
+      default: [],
+      select: false,
+    },
     status: {
       type: String,
       enum: ['scheduled', 'boarding', 'in-transit', 'completed', 'cancelled'],

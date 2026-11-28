@@ -91,8 +91,11 @@ export default function MyBookingsPage() {
       });
 
       if (res.data?.success) {
+        const refundAmount = res.data.data.cancellation.refundAmount || 0;
         setCancelSuccessMsg(
-          `Ticket cancelled successfully! Refund of ₹${res.data.data.cancellation.refundAmount} initiated.`
+          refundAmount > 0
+            ? `Ticket cancelled. Simulated refund of ₹${refundAmount} was processed.`
+            : 'Ticket cancelled. No refund is due under the cancellation policy.'
         );
         // Refresh bookings
         await fetchBookings();

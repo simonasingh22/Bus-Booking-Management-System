@@ -74,6 +74,7 @@ const paymentSchema = new mongoose.Schema(
     },
     refund: {
       refundId: { type: String, default: null },
+      cancellationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Cancellation', default: null },
       amount: { type: Number, default: 0 },
       status: {
         type: String,

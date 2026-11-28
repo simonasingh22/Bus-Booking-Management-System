@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const Cancellation = require('./Cancellation.model');
 const Booking = require('../bookings/Booking.model');
 const Payment = require('../payments/Payment.model');
@@ -24,10 +25,26 @@ const evaluateCancellationPolicy = (departureDate, departureTime, policy, totalA
   const diffMs = departureDateTime.getTime() - now.getTime();
   const hoursBefore = diffMs / (1000 * 60 * 60);
 
-  const fullHours = policy?.fullRefundHours ?? 24;
-  const partialHours = policy?.partialRefundHours ?? 12;
-  const noRefundHours = policy?.noRefundHours ?? 4;
-  const standardFeePercent = policy?.cancellationChargePercent ?? 10;
+  const configured = {
+    fullRefundHours: policy?.fullRefundHours ?? 24,
+    partialRefundHours: policy?.partialRefundHours ?? 12,
+    noRefundHours: policy?.noRefundHours ?? 4,
+    cancellationChargePercent: policy?.cancellationChargePercent ?? 10,
+  };
+  const validPolicy = Object.values(configured).every(Number.isFinite) &&
+    configured.fullRefundHours >= configured.partialRefundHours &&
+    configured.partialRefundHours >= configured.noRefundHours &&
+    configured.noRefundHours >= 0 &&
+    configured.cancellationChargePercent >= 0 &&
+    configured.cancellationChargePercent <= 100;
+  const {
+    fullRefundHours: fullHours,
+    partialRefundHours: partialHours,
+    noRefundHours,
+    cancellationChargePercent: standardFeePercent,
+  } = validPolicy
+    ? configured
+    : { fullRefundHours: 24, partialRefundHours: 12, noRefundHours: 4, cancellationChargePercent: 10 };
 
   let refundPercent = 0;
   let ruleApplied = '';
@@ -58,25 +75,170 @@ const evaluateCancellationPolicy = (departureDate, departureTime, policy, totalA
   };
 };
 
-const simulateRefund = (amount) => {
+const simulateRefund = (amount, refundReference) => {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error('Simulated refund amount must be greater than zero.');
   }
-  return `REF-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  return refundReference || `REF-${crypto.randomUUID().replaceAll('-', '').slice(0, 20).toUpperCase()}`;
 };
 
-const applyRefundToPayment = (payment, refundAmount, refundTransactionId, processedAt = new Date()) => {
-  if (!payment || payment.status !== 'captured') {
+const applyRefundToPayment = (payment, refundAmount, refundTransactionId, cancellationId, processedAt = new Date()) => {
+  if (
+    !payment ||
+    !Number.isFinite(refundAmount) ||
+    refundAmount <= 0 ||
+    refundAmount > Number(payment.amount) ||
+    !['captured', 'refunded'].includes(payment.status)
+  ) {
     throw new Error('A captured payment is required before processing this refund.');
   }
-  payment.status = 'refunded';
+  if (payment.refund?.status === 'processed') {
+    if (
+      payment.refund.refundId === refundTransactionId &&
+      Number(payment.refund.amount) === refundAmount &&
+      (!cancellationId || String(payment.refund.cancellationId) === String(cancellationId))
+    ) return payment;
+    throw new Error('A refund has already been processed for this payment.');
+  }
+  if (payment.refund?.status === 'pending' && payment.refund.refundId !== refundTransactionId) {
+    throw new Error('A different refund is already pending for this payment.');
+  }
+  payment.status = refundAmount >= Number(payment.amount) ? 'refunded' : 'captured';
   payment.refund = {
     refundId: refundTransactionId,
     amount: refundAmount,
     status: 'processed',
+    cancellationId: cancellationId || payment.refund?.cancellationId || null,
     processedAt,
   };
   return payment;
+};
+
+const findLinkedPayment = (booking, paymentId) => Payment.findOne({
+  ...(paymentId ? { _id: paymentId } : {}),
+  bookingId: booking._id,
+  userId: booking.userId,
+});
+
+const processPendingRefund = async (booking, cancellation, payment) => {
+  if (!payment || String(payment.bookingId) !== String(booking._id) || String(payment.userId) !== String(booking.userId)) {
+    throw new AppError('The captured payment for this booking could not be verified.', 409);
+  }
+  if (booking.paymentId && String(booking.paymentId) !== String(payment._id)) {
+    throw new AppError('The booking and payment references do not match.', 409);
+  }
+  const refundAmount = Number(cancellation.refundAmount);
+  if (!Number.isFinite(refundAmount) || refundAmount <= 0 || refundAmount > Number(payment.amount)) {
+    throw new AppError('The calculated refund does not match the captured payment.', 409);
+  }
+
+  let currentPayment = payment;
+  const currentRefundStatus = currentPayment.refund?.status || 'none';
+  const currentCancellationId = currentPayment.refund?.cancellationId;
+  if (currentRefundStatus === 'none') {
+    currentPayment = await Payment.findOneAndUpdate(
+      {
+        _id: payment._id,
+        bookingId: booking._id,
+        userId: booking.userId,
+        status: 'captured',
+        'refund.status': { $in: ['none', null] },
+        amount: { $gte: refundAmount },
+      },
+      {
+        $set: {
+          'refund.refundId': cancellation.refundTransactionId,
+          'refund.cancellationId': cancellation._id,
+          'refund.amount': refundAmount,
+          'refund.status': 'pending',
+          'refund.processedAt': null,
+        },
+      },
+      { new: true, runValidators: true }
+    );
+    if (!currentPayment) {
+      currentPayment = await findLinkedPayment(booking, payment._id);
+    }
+  } else if (currentRefundStatus === 'failed') {
+    if (
+      String(currentCancellationId) !== String(cancellation._id) ||
+      currentPayment.refund?.refundId !== cancellation.refundTransactionId ||
+      Number(currentPayment.refund?.amount) !== refundAmount
+    ) {
+      throw new AppError('A different failed refund is associated with this payment.', 409);
+    }
+    currentPayment = await Payment.findOneAndUpdate(
+      {
+        _id: payment._id,
+        bookingId: booking._id,
+        userId: booking.userId,
+        'refund.status': 'failed',
+        'refund.cancellationId': cancellation._id,
+        'refund.refundId': cancellation.refundTransactionId,
+        'refund.amount': refundAmount,
+      },
+      { $set: { 'refund.status': 'pending', 'refund.processedAt': null } },
+      { new: true, runValidators: true }
+    );
+    if (!currentPayment) {
+      currentPayment = await findLinkedPayment(booking, payment._id);
+    }
+  }
+
+  if (!currentPayment) {
+    throw new AppError('Refund state changed while cancellation was processing. Retry safely.', 409);
+  }
+  if (currentPayment.refund?.status === 'processed') {
+    if (
+      String(currentPayment.refund.cancellationId) !== String(cancellation._id) ||
+      currentPayment.refund.refundId !== cancellation.refundTransactionId ||
+      Number(currentPayment.refund.amount) !== refundAmount
+    ) {
+      throw new AppError('A different refund has already been processed for this payment.', 409);
+    }
+    return currentPayment;
+  }
+  if (
+    currentPayment.refund?.status !== 'pending' ||
+    String(currentPayment.refund.cancellationId) !== String(cancellation._id) ||
+    currentPayment.refund.refundId !== cancellation.refundTransactionId ||
+    Number(currentPayment.refund.amount) !== refundAmount
+  ) {
+    throw new AppError('Refund state changed while cancellation was processing. Retry safely.', 409);
+  }
+
+  // This project uses a local simulated refund. The durable pending reference is
+  // reused on retry so the same cancellation cannot create a second refund.
+  simulateRefund(refundAmount, cancellation.refundTransactionId);
+  const updatedPayment = await Payment.findOneAndUpdate(
+    {
+      _id: payment._id,
+      bookingId: booking._id,
+      userId: booking.userId,
+      'refund.status': 'pending',
+      'refund.cancellationId': cancellation._id,
+      'refund.refundId': cancellation.refundTransactionId,
+      'refund.amount': refundAmount,
+    },
+    {
+      $set: {
+        status: refundAmount >= Number(payment.amount) ? 'refunded' : 'captured',
+        'refund.status': 'processed',
+        'refund.processedAt': new Date(),
+      },
+    },
+    { new: true, runValidators: true }
+  );
+  if (updatedPayment) return updatedPayment;
+
+  const latestPayment = await findLinkedPayment(booking, payment._id);
+  if (
+    latestPayment?.refund?.status === 'processed' &&
+    String(latestPayment.refund.cancellationId) === String(cancellation._id) &&
+    latestPayment.refund.refundId === cancellation.refundTransactionId &&
+    Number(latestPayment.refund.amount) === refundAmount
+  ) return latestPayment;
+  throw new AppError('Refund state changed while cancellation was processing. Retry safely.', 409);
 };
 
 /**
@@ -147,132 +309,176 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
     return next(error);
   }
 
-  const existingCancellation = await Cancellation.findOne({ bookingId: booking._id }).sort({ createdAt: -1 });
-  if (existingCancellation) {
-    if (booking.bookingStatus === 'cancelled') {
-      return sendSuccess(res, 200, 'Booking cancellation already processed.', {
-        cancellation: existingCancellation,
-        booking,
-        duplicate: true,
-      });
-    }
-    return next(new AppError('Cancellation is already being processed for this booking.', 409));
-  }
-
-  if (booking.bookingStatus === 'cancelled') {
-    return next(new AppError('This booking has already been cancelled.', 400));
-  }
-
   const trip = booking.tripId;
   const operator = booking.operatorId;
-
-  // 1. Calculate Refund Policy
-  const {
-    hoursBeforeDeparture,
-    refundPercentage,
-    cancellationCharge,
-    refundAmount,
-    ruleApplied,
-  } = evaluateCancellationPolicy(
-    trip.departureDate,
-    trip.departureTime,
-    operator?.cancellationPolicy,
-    booking.totalAmount
-  );
-
-  const payment = await Payment.findOne({ bookingId: booking._id, userId: booking.userId });
-  let refundTransactionId = null;
-  if (refundAmount > 0) {
-    if (!payment || payment.status !== 'captured') {
-      return next(new AppError('A captured payment is required before processing this refund.', 409));
-    }
-    try {
-      // Test-mode refund: this creates no external gateway request.
-      refundTransactionId = simulateRefund(refundAmount);
-    } catch (error) {
-      return next(new AppError(error.message, 502));
-    }
-  }
-
   const seatNumbersToRelease = booking.passengers.map((p) => p.seatNumber);
+  let cancellation = await Cancellation.findOne({ bookingId: booking._id });
+  let payment = null;
 
-  // Create a pending record before changing financial state. If a later write fails,
-  // retries cannot issue a second refund and the pending record remains auditable.
-  const cancellation = await Cancellation.create({
-    bookingId: booking._id,
-    pnr: booking.pnr,
-    userId: booking.userId,
-    tripId: trip._id,
-    operatorId: booking.operatorId._id,
-    seatsCancelled: seatNumbersToRelease,
-    totalBookingAmount: booking.totalAmount,
-    cancellationCharge,
-    refundAmount,
-    refundPercentage,
-    refundStatus: refundAmount > 0 ? 'pending' : 'processed',
-    ...(refundTransactionId ? { refundTransactionId } : {}),
-    reason: reason || 'Customer requested cancellation',
-    policyDetails: {
-      hoursBeforeDeparture,
-      ruleApplied,
-    },
-    cancellationDate: new Date(),
-  });
-
-  if (refundAmount > 0) {
-    applyRefundToPayment(payment, refundAmount, refundTransactionId);
-    await payment.save();
+  if (cancellation?.processingStatus === 'completed' && booking.bookingStatus === 'cancelled') {
+    return sendSuccess(res, 200, 'Booking cancellation already processed.', {
+      cancellation,
+      booking,
+      duplicate: true,
+    });
   }
 
-  // Release seats only after the simulated refund has succeeded.
-  const releasedSeatsResult = await Seat.updateMany(
-    {
-      tripId: trip._id,
-      seatNumber: { $in: seatNumbersToRelease },
-      status: 'booked',
-      bookingId: booking._id,
-    },
-    {
-      status: 'available',
-      bookingId: null,
-      passenger: null,
-      lockedBy: null,
-      lockedAt: null,
-      lockExpiresAt: null,
-      lockToken: null,
+  if (!cancellation) {
+    if (booking.bookingStatus !== 'confirmed' || booking.paymentStatus !== 'paid') {
+      return next(new AppError('Only confirmed, paid bookings can be cancelled.', 409));
     }
-  );
 
-  // Increment only seats actually released, using an atomic bounded update so
-  // concurrent booking/cancellation writes cannot lose counter changes.
-  const releasedSeatCount = releasedSeatsResult.modifiedCount ?? releasedSeatsResult.nModified ?? 0;
-  if (releasedSeatCount > 0) {
-    await Trip.updateOne(
-      {
-        _id: trip._id,
-        availableSeats: { $lte: trip.totalSeats - releasedSeatCount },
-      },
-      { $inc: { availableSeats: releasedSeatCount } }
+    const policy = evaluateCancellationPolicy(
+      trip.departureDate,
+      trip.departureTime,
+      operator?.cancellationPolicy,
+      booking.totalAmount
     );
-    trip.availableSeats = Math.min(trip.totalSeats, trip.availableSeats + releasedSeatCount);
+    payment = await findLinkedPayment(booking, booking.paymentId);
+    if (
+      (payment && (
+        String(payment.bookingId) !== String(booking._id) ||
+        String(payment.userId) !== String(booking.userId) ||
+        (booking.paymentId && String(booking.paymentId) !== String(payment._id))
+      )) ||
+      (policy.refundAmount > 0 && (
+        !payment ||
+        payment.status !== 'captured' ||
+        Number(booking.totalAmount) > Number(payment.amount)
+      ))
+    ) {
+      return next(new AppError('A matching captured payment is required before processing this cancellation refund.', 409));
+    }
+
+    const refundTransactionId = policy.refundAmount > 0
+      ? simulateRefund(policy.refundAmount)
+      : null;
+    try {
+      cancellation = await Cancellation.create({
+        bookingId: booking._id,
+        paymentId: payment?._id || null,
+        pnr: booking.pnr,
+        userId: booking.userId,
+        tripId: trip._id,
+        operatorId: booking.operatorId._id || booking.operatorId,
+        seatsCancelled: seatNumbersToRelease,
+        totalBookingAmount: booking.totalAmount,
+        cancellationCharge: policy.cancellationCharge,
+        refundAmount: policy.refundAmount,
+        refundPercentage: policy.refundPercentage,
+        refundStatus: policy.refundAmount > 0 ? 'pending' : 'processed',
+        refundTransactionId,
+        processingStatus: 'pending',
+        seatCounterStatus: 'pending',
+        reason: reason || 'Customer requested cancellation',
+        policyDetails: {
+          hoursBeforeDeparture: policy.hoursBeforeDeparture,
+          ruleApplied: policy.ruleApplied,
+        },
+        cancellationDate: new Date(),
+      });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      cancellation = await Cancellation.findOne({ bookingId: booking._id });
+      if (!cancellation) throw error;
+    }
   }
 
-  // Update booking financial state without changing the original total amount.
+  if (booking.bookingStatus === 'cancelled' && cancellation.processingStatus === 'completed') {
+    return sendSuccess(res, 200, 'Booking cancellation already processed.', {
+      cancellation,
+      booking,
+      duplicate: true,
+    });
+  }
+
+  if (cancellation.refundAmount > 0) {
+    payment = await findLinkedPayment(booking, cancellation.paymentId || booking.paymentId);
+    try {
+      payment = await processPendingRefund(booking, cancellation, payment);
+    } catch (error) {
+      if (error instanceof AppError) return next(error);
+      return next(new AppError('Refund processing is incomplete. Retry cancellation to safely resume.', 503));
+    }
+    cancellation.refundStatus = 'processed';
+    await cancellation.save();
+  }
+
+  // Persist the number released before touching the denormalized trip counter.
+  // If the counter write fails, a retry can resume with the same count.
+  if (cancellation.seatCounterStatus !== 'completed') {
+    if (!cancellation.seatsReleasedCount) {
+      const releasedSeatsResult = await Seat.updateMany(
+        {
+          tripId: trip._id,
+          seatNumber: { $in: cancellation.seatsCancelled },
+          status: 'booked',
+          bookingId: booking._id,
+        },
+        {
+          status: 'available',
+          bookingId: null,
+          passenger: null,
+          lockedBy: null,
+          lockedAt: null,
+          lockExpiresAt: null,
+          lockToken: null,
+        }
+      );
+      cancellation.seatsReleasedCount = releasedSeatsResult.modifiedCount ?? releasedSeatsResult.nModified ?? 0;
+      if (cancellation.seatsReleasedCount === 0) {
+        cancellation.seatsReleasedCount = await Seat.countDocuments({
+          tripId: trip._id,
+          seatNumber: { $in: cancellation.seatsCancelled },
+          status: 'available',
+          bookingId: null,
+        });
+      }
+      await cancellation.save();
+    }
+
+    if (cancellation.seatsReleasedCount > 0) {
+      const tripUpdate = await Trip.updateOne(
+        {
+          _id: trip._id,
+          seatReleaseCancellationIds: { $ne: cancellation._id },
+          availableSeats: { $lte: trip.totalSeats - cancellation.seatsReleasedCount },
+        },
+        {
+          $inc: { availableSeats: cancellation.seatsReleasedCount },
+          $addToSet: { seatReleaseCancellationIds: cancellation._id },
+        }
+      );
+      if ((tripUpdate.modifiedCount ?? tripUpdate.nModified ?? 0) !== 1) {
+        const existingAdjustment = await Trip.findOne({
+          _id: trip._id,
+          seatReleaseCancellationIds: cancellation._id,
+        }).select('_id');
+        if (!existingAdjustment) {
+          return next(new AppError('Seats were released, but trip availability needs reconciliation. Retry cancellation or contact support.', 503));
+        }
+      }
+    }
+    cancellation.seatCounterStatus = 'completed';
+    await cancellation.save();
+  }
+
   booking.bookingStatus = 'cancelled';
-  if (refundAmount > 0) {
-    booking.paymentStatus = refundAmount >= booking.totalAmount ? 'refunded' : 'partially_refunded';
+  if (cancellation.refundAmount > 0) {
+    booking.paymentStatus = cancellation.refundAmount >= booking.totalAmount ? 'refunded' : 'partially_refunded';
   }
   booking.cancellation = {
     isCancelled: true,
-    cancelledAt: new Date(),
-    cancellationReason: reason || 'Customer requested cancellation',
-    refundAmount,
-    cancellationCharge,
-    refundStatus: refundAmount > 0 ? 'processed' : 'none',
+    cancelledAt: booking.cancellation?.cancelledAt || new Date(),
+    cancellationReason: cancellation.reason,
+    refundAmount: cancellation.refundAmount,
+    cancellationCharge: cancellation.cancellationCharge,
+    refundStatus: cancellation.refundAmount > 0 ? 'processed' : 'none',
   };
   await booking.save();
 
-  cancellation.refundStatus = refundAmount > 0 ? 'processed' : 'processed';
+  cancellation.processingStatus = 'completed';
+  cancellation.refundStatus = 'processed';
   await cancellation.save();
 
   // Record immutable audit actions only once, after the cancellation is consistent.
@@ -285,14 +491,14 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
       pnr: booking.pnr,
       originalAmount: booking.totalAmount,
       seatsReleased: seatNumbersToRelease,
-      refundAmount,
-      cancellationCharge,
-      refundReference: refundTransactionId,
-      ruleApplied,
+      refundAmount: cancellation.refundAmount,
+      cancellationCharge: cancellation.cancellationCharge,
+      refundReference: cancellation.refundTransactionId,
+      ruleApplied: cancellation.policyDetails.ruleApplied,
     },
   });
 
-  if (refundAmount > 0) {
+  if (cancellation.refundAmount > 0) {
     await logAuditAction({
       req,
       action: 'REFUND_PROCESSED',
@@ -300,11 +506,11 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
       entityId: cancellation._id,
       details: {
         refundTransactionId: cancellation.refundTransactionId,
-        amount: refundAmount,
+        amount: cancellation.refundAmount,
         pnr: booking.pnr,
         originalAmount: booking.totalAmount,
-        cancellationCharge,
-        refundReference: refundTransactionId,
+        cancellationCharge: cancellation.cancellationCharge,
+        refundReference: cancellation.refundTransactionId,
       },
     });
   }

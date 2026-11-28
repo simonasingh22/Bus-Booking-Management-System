@@ -10,7 +10,11 @@ const cancellationSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Booking',
       required: [true, 'Booking reference is required'],
-      index: true,
+    },
+    paymentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Payment',
+      default: null,
     },
     pnr: {
       type: String,
@@ -68,7 +72,22 @@ const cancellationSchema = new mongoose.Schema(
     },
     refundTransactionId: {
       type: String,
-      default: () => `REF-${Date.now()}-${Math.random().toString(36).substr(2, 6).toUpperCase()}`,
+      default: null,
+    },
+    processingStatus: {
+      type: String,
+      enum: ['pending', 'completed', 'failed'],
+      default: 'completed',
+    },
+    seatsReleasedCount: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    seatCounterStatus: {
+      type: String,
+      enum: ['pending', 'completed'],
+      default: 'completed',
     },
     reason: {
       type: String,
@@ -92,7 +111,7 @@ const cancellationSchema = new mongoose.Schema(
 );
 
 // ─── Indexes ─────────────────────────────────────────────────────
-cancellationSchema.index({ bookingId: 1 });
+cancellationSchema.index({ bookingId: 1 }, { unique: true });
 cancellationSchema.index({ pnr: 1 });
 cancellationSchema.index({ userId: 1, createdAt: -1 });
 cancellationSchema.index({ operatorId: 1, createdAt: -1 });

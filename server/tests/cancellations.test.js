@@ -69,6 +69,22 @@ describe('Cancellations & Tiered Refund Policies Unit Tests', () => {
     assert.strictEqual(res.cancellationCharge, 1000);
   });
 
+  it('falls back to the default cancellation policy when stored operator values are invalid', () => {
+    const futureDate = new Date(Date.now() + 30 * 60 * 60 * 1000);
+    const { date: dateStr, time: timeStr } = localDateAndTime(futureDate);
+
+    const res = evaluateCancellationPolicy(
+      dateStr,
+      timeStr,
+      { fullRefundHours: 3, partialRefundHours: 12, noRefundHours: 4, cancellationChargePercent: 150 },
+      1000
+    );
+
+    assert.strictEqual(res.refundPercentage, 90);
+    assert.strictEqual(res.refundAmount, 900);
+    assert.strictEqual(res.cancellationCharge, 100);
+  });
+
   it('should release seat state and restore available seat counter on cancellation', () => {
     // In-memory seat state simulator
     const seats = [
@@ -103,11 +119,11 @@ describe('Cancellations & Tiered Refund Policies Unit Tests', () => {
     };
 
     const reference = simulateRefund(500);
-    applyRefundToPayment(payment, 500, reference);
+    applyRefundToPayment(payment, 1259, reference);
 
     assert.strictEqual(payment.amount, 1259, 'Original captured amount must be preserved');
     assert.strictEqual(payment.status, 'refunded');
-    assert.strictEqual(payment.refund.amount, 500);
+    assert.strictEqual(payment.refund.amount, 1259);
     assert.strictEqual(payment.refund.status, 'processed');
     assert.strictEqual(payment.refund.refundId, reference);
   });
@@ -129,5 +145,23 @@ describe('Cancellations & Tiered Refund Policies Unit Tests', () => {
 
     assert.throws(() => applyRefundToPayment(payment, 500, 'REF-duplicate'));
     assert.strictEqual(payment.refund.amount, 500);
+  });
+
+  it('keeps a partially refunded payment captured while recording its partial refund', () => {
+    const payment = { amount: 1259, status: 'captured', refund: { status: 'none', amount: 0 } };
+
+    applyRefundToPayment(payment, 500, 'REF-partial', 'cancellation-1');
+
+    assert.strictEqual(payment.status, 'captured');
+    assert.strictEqual(payment.refund.amount, 500);
+    assert.strictEqual(payment.refund.status, 'processed');
+    assert.strictEqual(payment.refund.cancellationId, 'cancellation-1');
+  });
+
+  it('rejects refund amounts above the captured payment amount', () => {
+    const payment = { amount: 1259, status: 'captured', refund: { status: 'none', amount: 0 } };
+
+    assert.throws(() => applyRefundToPayment(payment, 1260, 'REF-too-large'));
+    assert.strictEqual(payment.refund.status, 'none');
   });
 });
