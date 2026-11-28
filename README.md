@@ -1,8 +1,6 @@
 # 🚌 Bus Booking Management System
 
-**ALGIONS AI LABS PRIVATE LIMITED – Internship Assessment Project**
-
-A production-quality, full-stack Bus Booking Management System built on the MERN stack (MongoDB, Express, React, Node.js) with JavaScript only (no TypeScript).
+A production-ready, full-stack Bus Booking Management System built on the MERN stack (MongoDB, Express, React, Node.js) with JavaScript only.
 
 ---
 
