@@ -46,7 +46,7 @@ A production-quality, full-stack Bus Booking Management System built on the MERN
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/<your-username>/busbooking.git
+git clone https://github.com/simonasingh22 / /busbooking.git
 cd busbooking
 ```
 
