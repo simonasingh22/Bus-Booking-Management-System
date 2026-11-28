@@ -225,10 +225,12 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
   }
 
   // Release seats only after the simulated refund has succeeded.
-  await Seat.updateMany(
+  const releasedSeatsResult = await Seat.updateMany(
     {
       tripId: trip._id,
       seatNumber: { $in: seatNumbersToRelease },
+      status: 'booked',
+      bookingId: booking._id,
     },
     {
       status: 'available',
@@ -237,12 +239,23 @@ const cancelBooking = asyncHandler(async (req, res, next) => {
       lockedBy: null,
       lockedAt: null,
       lockExpiresAt: null,
+      lockToken: null,
     }
   );
 
-  // 3. Increment Available Seats on Trip
-  trip.availableSeats = Math.min(trip.totalSeats, trip.availableSeats + seatNumbersToRelease.length);
-  await trip.save();
+  // Increment only seats actually released, using an atomic bounded update so
+  // concurrent booking/cancellation writes cannot lose counter changes.
+  const releasedSeatCount = releasedSeatsResult.modifiedCount ?? releasedSeatsResult.nModified ?? 0;
+  if (releasedSeatCount > 0) {
+    await Trip.updateOne(
+      {
+        _id: trip._id,
+        availableSeats: { $lte: trip.totalSeats - releasedSeatCount },
+      },
+      { $inc: { availableSeats: releasedSeatCount } }
+    );
+    trip.availableSeats = Math.min(trip.totalSeats, trip.availableSeats + releasedSeatCount);
+  }
 
   // Update booking financial state without changing the original total amount.
   booking.bookingStatus = 'cancelled';

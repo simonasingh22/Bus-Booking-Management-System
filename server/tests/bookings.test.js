@@ -1,6 +1,11 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const { generatePNR } = require('../utils/pnrGenerator');
+const {
+  normalizeSeatNumbers,
+  claimSeatForBooking,
+  releaseBookingSeatClaims,
+} = require('../utils/seatIntegrity');
 
 describe('Bookings & Seat Integrity Unit Tests', () => {
   it('should generate unique PNRs with BUS-YYYYMMDD prefix', () => {
@@ -85,5 +90,62 @@ describe('Bookings & Seat Integrity Unit Tests', () => {
     const res2 = processBooking(idempotencyKey, payload);
     assert.strictEqual(res2.isDuplicate, true);
     assert.strictEqual(res2.booking.pnr, originalPNR);
+  });
+
+  it('normalizes seat identifiers and rejects duplicate or malformed selections', () => {
+    assert.deepStrictEqual(normalizeSeatNumbers([' a1 ', 'B2']), ['A1', 'B2']);
+    assert.throws(() => normalizeSeatNumbers(['A1', ' a1 ']), (error) => error.statusCode === 400);
+    assert.throws(() => normalizeSeatNumbers(['']), (error) => error.statusCode === 400);
+    assert.throws(() => normalizeSeatNumbers(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7']), (error) => error.statusCode === 400);
+  });
+
+  it('allows only one competing booking to atomically claim an available seat', async () => {
+    const now = new Date();
+    const seat = { tripId: 'trip-1', seatNumber: 'A1', status: 'available' };
+    const Seat = {
+      async findOneAndUpdate(filter, update) {
+        const canClaim = filter.$or.some((condition) => {
+          if (condition.status !== seat.status) return false;
+          if (condition.status === 'available') return true;
+          if (condition.lockExpiresAt?.$lte) return seat.lockExpiresAt <= condition.lockExpiresAt.$lte;
+          if (condition.lockExpiresAt?.$gt) {
+            return seat.lockedBy === condition.lockedBy && seat.lockExpiresAt > condition.lockExpiresAt.$gt;
+          }
+          return false;
+        });
+        if (!canClaim) return null;
+        Object.assign(seat, update.$set);
+        return { ...seat };
+      },
+    };
+
+    const claims = await Promise.all([
+      claimSeatForBooking({ Seat, tripId: 'trip-1', seatNumber: 'A1', userId: 'user-1', bookingId: 'booking-1', passenger: {}, now }),
+      claimSeatForBooking({ Seat, tripId: 'trip-1', seatNumber: 'A1', userId: 'user-2', bookingId: 'booking-2', passenger: {}, now }),
+    ]);
+
+    assert.equal(claims.filter(Boolean).length, 1);
+    assert.equal(seat.status, 'booked');
+    assert.ok(['booking-1', 'booking-2'].includes(seat.bookingId));
+  });
+
+  it('rolls back only seats still booked by the failed booking', async () => {
+    let received;
+    const Seat = {
+      updateMany(filter, update) {
+        received = { filter, update };
+        return Promise.resolve({ modifiedCount: 0 });
+      },
+    };
+
+    await releaseBookingSeatClaims({ Seat, tripId: 'trip-1', bookingId: 'booking-1', seatNumbers: ['A1'] });
+
+    assert.deepStrictEqual(received.filter, {
+      tripId: 'trip-1',
+      seatNumber: { $in: ['A1'] },
+      status: 'booked',
+      bookingId: 'booking-1',
+    });
+    assert.equal(received.update.$set.status, 'available');
   });
 });

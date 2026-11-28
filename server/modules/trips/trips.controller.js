@@ -335,7 +335,7 @@ const cancelTrip = asyncHandler(async (req, res, next) => {
   // Release any temporary locked seats
   await Seat.updateMany(
     { tripId: trip._id, status: 'locked' },
-    { status: 'available', lockedBy: null, lockExpiresAt: null }
+    { status: 'available', lockedBy: null, lockedAt: null, lockExpiresAt: null, lockToken: null }
   );
 
   await logAuditAction({
