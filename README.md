@@ -63,6 +63,7 @@ npm run dev
 For local development, the server starts at: `http://localhost:5000`
 API Docs: `http://localhost:5000/api/docs`  
 Health check: `http://localhost:5000/api/health`
+Readiness check: `http://localhost:5000/api/ready` (returns 503 until MongoDB is connected)
 
 ### 3. Frontend setup
 
@@ -93,6 +94,27 @@ npm run lint
 ```
 
 Lint may report existing warnings; fix any errors before considering a change complete.
+
+## Deployment preparation
+
+The repository does not include provider-specific deployment configuration. Deploy the app as three parts: a Node.js API, a static Vite frontend, and MongoDB. Build the frontend with `npm run build` in `client/`; the static output is `client/dist`. Start the backend with `npm start` in `server/`; it listens on the host-provided `PORT`.
+
+Configure the static frontend host to serve `index.html` as the fallback for client-side routes, while keeping `/api` requests pointed at the backend API.
+
+Configure these variables in the deployment platform's secret/environment settings; do not commit their values:
+
+| Service | Variables | Guidance |
+| --- | --- | --- |
+| Backend | `MONGO_URI`, `JWT_SECRET`, `CLIENT_URL`, `NODE_ENV` | Set `NODE_ENV=production`, use the exact HTTPS frontend origin for `CLIENT_URL`, and use a generated JWT secret of at least 32 UTF-8 bytes. |
+| Backend docs | `API_URL` | Optional public API base URL ending in `/api`; when set, Swagger points to the deployed API instead of localhost. |
+| Backend payment | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Use Razorpay **test-mode** credentials only. Keep the secret on the backend. |
+| Frontend build | `VITE_API_URL`, `VITE_RAZORPAY_KEY_ID` | Set `VITE_API_URL` to the backend URL ending in `/api`. The Razorpay key ID is public and must be a test key. |
+
+`PORT`, `JWT_EXPIRES_IN`, and `JWT_COOKIE_EXPIRES_IN` can be set as needed. The browser uses credentialed requests, so serve both frontend and backend over HTTPS and configure `CLIENT_URL` to exactly match the frontend origin. Use `/api/health` for process liveness and `/api/ready` for deployment readiness; readiness returns HTTP 503 until MongoDB is connected. The API does not expose database host details in either response.
+
+The seed command is for local/demo data. Do not run it against a production database without reviewing the seed records and arranging secure administrator credentials. The production payment flow remains test-mode only, and refunds are simulated.
+
+No provider account, deployment target, production MongoDB connection, or deployment credentials are configured in this checkout, so no external deployment has been performed.
 
 ---
 

@@ -156,7 +156,7 @@ The following table records the original Phase 12 test baseline and is retained 
 
 ---
 
-Current verification covers 114 backend tests across 17 `.test.js` files and 2 frontend helper tests. In this Windows environment, Node's multi-file `--test` runner cannot spawn test workers (`EPERM`), so the backend files were run one at a time with `node` and all assertions passed. From `server/`, `npm test` remains the standard command in environments that permit child-process creation. From `client/`, `npm test` runs the frontend helper suite.
+Current verification covers 117 backend tests across 19 `.test.js` files and 2 frontend helper tests. Backend files are run one at a time with `node` in this restricted Windows environment because Node's multi-file `--test` runner cannot spawn test workers (`EPERM`). `/api/health` is the liveness endpoint; `/api/ready` reports HTTP 503 until MongoDB is connected and is the deployment readiness probe. From `server/`, `npm test` remains the standard command in environments that permit child-process creation. From `client/`, `npm test` runs the frontend helper suite.
 
 ## 8. Conclusion
 

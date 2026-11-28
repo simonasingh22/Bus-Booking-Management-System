@@ -13,6 +13,8 @@ const morgan = require('morgan');
 const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
 const swaggerUi = require('swagger-ui-express');
+const mongoose = require('mongoose');
+const { getDatabaseReadiness } = require('./utils/readiness');
 
 const connectDB = require('./config/db');
 const swaggerSpec = require('./config/swagger');
@@ -112,6 +114,24 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString(),
     version: '1.0.0',
   });
+});
+
+/**
+ * @swagger
+ * /ready:
+ *   get:
+ *     summary: Database readiness check for deployment probes
+ *     tags: [System]
+ *     security: []
+ *     responses:
+ *       200:
+ *         description: API and MongoDB are ready
+ *       503:
+ *         description: MongoDB is not connected
+ */
+app.get('/api/ready', (req, res) => {
+  const readiness = getDatabaseReadiness(mongoose.connection.readyState);
+  res.status(readiness.statusCode).json({ ...readiness.body, timestamp: new Date().toISOString() });
 });
 
 // ─── API Routes ──────────────────────────────────────────────────

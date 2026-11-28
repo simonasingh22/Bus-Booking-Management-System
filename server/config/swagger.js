@@ -14,8 +14,8 @@ const options = {
     },
     servers: [
       {
-        url: 'http://localhost:5000/api',
-        description: 'Development server',
+        url: process.env.API_URL || `http://localhost:${process.env.PORT || 5000}/api`,
+        description: process.env.API_URL ? 'Configured API server' : 'Development server',
       },
     ],
     components: {
